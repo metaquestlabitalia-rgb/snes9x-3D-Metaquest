@@ -172,10 +172,15 @@ void LoadSram()
 void ResetParallax();
 
 // Mega Drive games often add up their own ROM at boot and compare the total
-// with the checksum in the header, showing a red screen if it does not match.
-// A translation or other hack changes the bytes without always updating that
-// number, so the header is corrected in memory to match what the game will
-// count.  The file is left alone.
+// with the checksum in the header, showing a solid red screen if it does not
+// match.  A translation or other hack changes the bytes without always
+// updating that number.
+//
+// Correcting it up front is not safe: some games count their own way, and
+// "correcting" a header that was right for them stops them booting (Thunder
+// Force IV did).  So every ROM starts exactly as it is, the first seconds are
+// watched, and only a game that stops on one solid colour is started again
+// with the header corrected in memory.  The file is never changed.
 void FixChecksum()
 {
 	if (system_hw != SYSTEM_MD || cart.romsize <= 0x200)
@@ -205,7 +210,14 @@ void FixChecksum()
 	LOGI("core: header checksum %04x corrected to %04x", stored, sum);
 }
 
-bool LoadGame(const std::string &path)
+// Boot watch: frames left to watch, and how long the picture has been one
+// solid colour.
+int g_boot_watch = 0;
+int g_solid_frames = 0;
+uint16_t g_solid_colour = 0;
+bool g_checksum_fixed = false;
+
+bool LoadGame(const std::string &path, bool fix_checksum = false)
 {
 	if (g_has_game.load())
 	{
@@ -227,7 +239,11 @@ bool LoadGame(const std::string &path)
 		g_rom_path = path;
 	}
 
-	FixChecksum();
+	if (fix_checksum)
+		FixChecksum();
+	g_checksum_fixed = fix_checksum;
+	g_boot_watch = fix_checksum ? 0 : 60 * 12;
+	g_solid_frames = 0;
 
 	audio_init(audio::kSampleRate, 0);
 	system_init();
@@ -482,6 +498,50 @@ void PublishFrame()
 		}
 }
 
+// Looks for the checksum failure screen: the whole picture one colour, not
+// black, for a second and a half, within the first seconds of a game.  If it
+// shows, the game is started again with the header checksum corrected.
+void WatchBoot()
+{
+	if (g_boot_watch <= 0 || system_hw != SYSTEM_MD)
+		return;
+	g_boot_watch--;
+
+	const uint16_t *pixels = reinterpret_cast<const uint16_t *>(bitmap.data);
+	const int pitch = bitmap.pitch / 2;
+	const int width = std::min(bitmap.viewport.w, kMaxW);
+	const int height = std::min(bitmap.viewport.h, kMaxH);
+	if (width <= 0 || height <= 0)
+		return;
+
+	const uint16_t first = pixels[0];
+	bool solid = first != 0;
+	for (int y = 0; y < height && solid; y += 2)
+		for (int x = 0; x < width; x += 2)
+			if (pixels[y * pitch + x] != first)
+			{
+				solid = false;
+				break;
+			}
+
+	if (!solid || (g_solid_frames > 0 && first != g_solid_colour))
+	{
+		g_solid_frames = solid ? 1 : 0;
+		g_solid_colour = first;
+		return;
+	}
+
+	g_solid_colour = first;
+	if (++g_solid_frames < 90)
+		return;
+
+	LOGI("core: stuck on a solid screen at boot, restarting with the checksum corrected");
+	g_boot_watch = 0;
+	const std::string path = RomPath();
+	if (LoadGame(path, true))
+		SetStateMessage("Checksum corrected for this ROM");
+}
+
 void RunFrame()
 {
 	PrepareFrame(g_buffers[g_write_index]);
@@ -493,6 +553,7 @@ void RunFrame()
 	else
 		system_frame_sms(0);
 
+	WatchBoot();
 	PublishFrame();
 
 	static int16_t samples[4096 * 2];
