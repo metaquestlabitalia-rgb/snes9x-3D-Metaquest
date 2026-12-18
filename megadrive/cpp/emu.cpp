@@ -192,14 +192,33 @@ void FixChecksum()
 		return *reinterpret_cast<const uint16_t *>(cart.rom + address);
 	};
 
-	// The game counts from just past the header to the end address the
-	// header gives, not necessarily to the end of the file.
+	// Most games count from just past the header to the end address the
+	// header gives.  Sega's own routine, though, often has the end written
+	// into the code instead (Dynamite Headdy stops at 0x60000):
+	//
+	//     move.l #end,d0 / moveq #0,d1 / add.w (a0)+,d1 / cmp.l a0,d0 / bhs
+	//
+	// so that routine is looked for first, near the start of the program.
 	uint32_t end = (static_cast<uint32_t>(word(0x1A4)) << 16) | word(0x1A6);
-	if (end < 0x200 || end >= static_cast<uint32_t>(cart.romsize))
-		end = cart.romsize - 1;
+	for (uint32_t address = 0x208; address + 6 < 0x4000 &&
+	                               address + 6 < static_cast<uint32_t>(cart.romsize);
+	     address += 2)
+		if (word(address) == 0xD258 && word(address + 2) == 0xB088 &&
+		    word(address + 4) == 0x64FA && word(address - 2) == 0x7200 &&
+		    word(address - 8) == 0x203C)
+		{
+			end = (static_cast<uint32_t>(word(address - 6)) << 16) | word(address - 4);
+			LOGI("core: the game checks its ROM up to %06x", end);
+			break;
+		}
 
+	if (end < 0x200 || end + 1 >= static_cast<uint32_t>(cart.romsize))
+		end = cart.romsize - 2;
+
+	// The loop adds the word at a0 and goes on while end >= a0, so the word
+	// at `end` itself is counted.
 	uint16_t sum = 0;
-	for (uint32_t address = 0x200; address + 1 <= end; address += 2)
+	for (uint32_t address = 0x200; address <= end; address += 2)
 		sum += word(address);
 
 	const uint16_t stored = word(0x18E);
