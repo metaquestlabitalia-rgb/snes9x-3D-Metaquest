@@ -41,6 +41,14 @@ bool g_upscaled_valid = false;
 float g_upscale_factor = 1.0f;
 
 int g_screen_effect = 0;
+
+// Sprite volume: for every sprite pixel, how far it is from the sprite's
+// outline, shaped into a dome.  Rebuilt per frame on the CPU, it is tiny.
+GLuint g_puff_texture = 0;
+std::vector<uint8_t> g_puff;
+std::vector<uint8_t> g_puff_distance;
+int g_sprite_volume = 0;
+bool g_puff_valid = false;
 float g_edge_fade = 0.0f;
 int g_depth_blur = 0;
 int g_frame_width = 256;
@@ -153,6 +161,12 @@ uniform float uScreenEffect;
 // Width of the fade into the surroundings, as a fraction of the screen's
 // width, or zero for a hard edge.
 uniform float uEdgeFade;
+
+// Sprite volume: per-texel thickness of the sprite layer (0 at the outline,
+// 1 well inside), and how far that brings it forward.
+uniform sampler2D uPuff;
+uniform float uPuffStrength;
+uniform float uPuffLayer;
 uniform vec2 uScanGrid;      // source columns and lines the effect follows
 
 
@@ -328,6 +342,27 @@ float LayerDisplacement(int i, vec2 base, float mode7Shift)
     return uLayerShift[i];
 }
 
+// Where layer i is sampled for this screen pixel.  With sprite volume on,
+// the sprites' own displacement depends on the texel found, so it is found
+// by a short search, the same way the warp mode resolves its depth.
+vec2 LayerUV(int i, vec2 base, float mode7Shift)
+{
+    float displacement = LayerDisplacement(i, base, mode7Shift);
+    vec2 uv = vec2(clamp(base.x + displacement, 0.0, uVisible.x), base.y);
+
+    if (uPuffStrength > 0.0 && uPuffLayer == float(i))
+    {
+        for (int n = 0; n < 3; n++)
+        {
+            float thickness = texture(uPuff, uv).r;
+            uv.x = clamp(base.x + displacement - uBackdropShift * uPuffStrength * thickness,
+                         0.0, uVisible.x);
+        }
+    }
+
+    return uv;
+}
+
 float Mode7Shift(vec2 base)
 {
     // Mode 7 rows each sit at their own distance, so that layer's
@@ -353,8 +388,7 @@ vec3 Layered(vec2 base)
         if (uLayerActive[i] < 0.5)
             continue;
 
-        float displacement = LayerDisplacement(i, base, mode7Shift);
-        vec2 uv = vec2(clamp(base.x + displacement, 0.0, uVisible.x), base.y);
+        vec2 uv = LayerUV(i, base, mode7Shift);
         float priority = texture(uLayerCoverage, vec3(uv, float(i))).r;
 
         if (priority > bestPriority)
@@ -393,8 +427,7 @@ vec3 LayeredUpscaled(vec2 base)
         if (uLayerActive[i] < 0.5)
             continue;
 
-        float displacement = LayerDisplacement(i, base, mode7Shift);
-        vec2 uv = vec2(clamp(base.x + displacement, 0.0, uVisible.x), base.y);
+        vec2 uv = LayerUV(i, base, mode7Shift);
         colour[i] = SampleUpscaledBlurred(uv, float(i), uLayerBlur[i]);
         if (colour[i].a < 1.0 / 255.0)
             continue;
@@ -797,6 +830,79 @@ void DumpBoundFramebuffer(int width, int height, const std::string &path)
 	LOGI("dumped eye image to %s", path.c_str());
 }
 
+// The sprite layer: the last slot in both frontends.
+constexpr int kSpriteLayer = emu::kLayerCount - 1;
+
+// How many texels in from its outline a sprite reaches full thickness.  Small
+// sprites come out as a dome, big ones as a slab with rounded edges.
+constexpr int kPuffRadius = 7;
+
+// Distance of every covered sprite texel from the nearest uncovered one, by a
+// two-pass chamfer (2 straight, 3 diagonal), then shaped into a dome.
+void BuildPuff(const emu::Frame &frame)
+{
+	const int w = frame.width;
+	const int h = frame.height;
+	const uint8_t *cover = frame.layer_depth[kSpriteLayer];
+	const int pitch = frame.pitch_pixels;
+
+	g_puff_distance.assign(static_cast<size_t>(w) * h, 0);
+	uint8_t *d = g_puff_distance.data();
+	const uint8_t far = static_cast<uint8_t>(kPuffRadius * 2 + 2);
+
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+		{
+			uint8_t &cell = d[y * w + x];
+			if (!cover[y * pitch + x])
+			{
+				cell = 0;
+				continue;
+			}
+
+			// The picture's own edge counts as an outline too.
+			int best = (x == 0 || y == 0) ? 2 : far;
+			if (x > 0) best = std::min(best, d[y * w + x - 1] + 2);
+			if (y > 0) best = std::min(best, d[(y - 1) * w + x] + 2);
+			if (x > 0 && y > 0) best = std::min(best, d[(y - 1) * w + x - 1] + 3);
+			if (x < w - 1 && y > 0) best = std::min(best, d[(y - 1) * w + x + 1] + 3);
+			cell = static_cast<uint8_t>(std::min<int>(best, far));
+		}
+
+	for (int y = h - 1; y >= 0; y--)
+		for (int x = w - 1; x >= 0; x--)
+		{
+			uint8_t &cell = d[y * w + x];
+			if (cell == 0)
+				continue;
+
+			int best = cell;
+			if (x == w - 1 || y == h - 1) best = std::min(best, 2);
+			if (x < w - 1) best = std::min(best, d[y * w + x + 1] + 2);
+			if (y < h - 1) best = std::min(best, d[(y + 1) * w + x] + 2);
+			if (x < w - 1 && y < h - 1) best = std::min(best, d[(y + 1) * w + x + 1] + 3);
+			if (x > 0 && y < h - 1) best = std::min(best, d[(y + 1) * w + x - 1] + 3);
+			cell = static_cast<uint8_t>(best);
+		}
+
+	// Half a texel in at the outline, rising as a quarter circle.
+	g_puff.assign(static_cast<size_t>(w) * h, 0);
+	for (int i = 0; i < w * h; i++)
+	{
+		if (!d[i])
+			continue;
+		const float t = std::min(1.0f, (d[i] * 0.5f - 0.5f) / kPuffRadius);
+		const float dome = std::sqrt(std::max(0.0f, 1.0f - (1.0f - t) * (1.0f - t)));
+		g_puff[i] = static_cast<uint8_t>(dome * 255.0f + 0.5f);
+	}
+
+	glBindTexture(GL_TEXTURE_2D, g_puff_texture);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_BYTE, g_puff.data());
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+
 // Redraws the layers just uploaded at a whole multiple of their size with
 // the staircases smoothed.  Once per emulated frame, shared by both eyes.
 void RunUpscale(const emu::Frame &frame)
@@ -1038,6 +1144,14 @@ bool Init()
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
 
+	glGenTextures(1, &g_puff_texture);
+	glBindTexture(GL_TEXTURE_2D, g_puff_texture);
+	glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, kTexWidth, kTexHeight);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
 	glGenVertexArrays(1, &g_vao);
 
 	LOGI("gl: renderer ready (%s)", glGetString(GL_VERSION));
@@ -1150,6 +1264,14 @@ void UploadFrame(const emu::Frame &frame)
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 	}
 
+	g_puff_valid = false;
+	if (g_layered && g_sprite_volume > 0 && g_puff_texture &&
+	    g_layer_priority[kSpriteLayer] != 0)
+	{
+		BuildPuff(frame);
+		g_puff_valid = true;
+	}
+
 	g_visible_u = static_cast<float>(frame.width) / kTexWidth;
 	g_visible_v = static_cast<float>(frame.height) / kTexHeight;
 	g_frame_width = frame.width;
@@ -1159,6 +1281,11 @@ void UploadFrame(const emu::Frame &frame)
 		RunUpscale(frame);
 	else
 		g_upscaled_valid = false;
+}
+
+void SetSpriteVolume(int level)
+{
+	g_sprite_volume = level;
 }
 
 void SetEdgeFade(float width)
@@ -1317,6 +1444,16 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 	// The scanlines follow the console's own lines; an interlaced or hi-res
 	// picture has two texels to each of them.
 	glUniform1f(glGetUniformLocation(g_program, "uEdgeFade"), g_edge_fade);
+
+	// Sprite volume, as a fraction of the whole depth range: how far the
+	// middle of a sprite comes forward of the sprite layer.
+	static const float kVolume[] = {0.0f, 0.10f, 0.18f, 0.28f};
+	glActiveTexture(GL_TEXTURE8);
+	glBindTexture(GL_TEXTURE_2D, g_puff_texture);
+	glUniform1i(glGetUniformLocation(g_program, "uPuff"), 8);
+	glUniform1f(glGetUniformLocation(g_program, "uPuffStrength"),
+	            g_puff_valid ? kVolume[std::clamp(g_sprite_volume, 0, 3)] : 0.0f);
+	glUniform1f(glGetUniformLocation(g_program, "uPuffLayer"), static_cast<float>(kSpriteLayer));
 	glUniform1f(glGetUniformLocation(g_program, "uScreenEffect"),
 	            static_cast<float>(g_screen_effect));
 	glUniform2f(glGetUniformLocation(g_program, "uScanGrid"),
@@ -1380,6 +1517,8 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 	glActiveTexture(GL_TEXTURE7);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+	glActiveTexture(GL_TEXTURE8);
+	glBindTexture(GL_TEXTURE_2D, 0);
 
 	if (g_eye_dumps_pending > 0)
 	{

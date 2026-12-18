@@ -52,7 +52,13 @@ struct ScreenGeometry {
 	// The player's own room around the screen, seen through the headset's
 	// cameras, instead of the dark surround.
 	bool passthrough = false;
+
+	// Gives the sprites some volume: each one bulges towards the player,
+	// most in the middle and not at all at its outline.  0 off, then more.
+	int sprite_volume = 0;
 };
+
+constexpr int kSpriteVolumeCount = 4;
 
 // Edge fade widths, as a fraction of the screen's width.
 constexpr float kEdgeFadeWidths[] = {0.0f, 0.03f, 0.06f, 0.10f, 0.15f, 0.22f};

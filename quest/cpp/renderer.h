@@ -44,6 +44,9 @@ void SetEffects(int upscale, int screen_effect, int depth_blur);
 // blending for it to show whatever is behind the screen.
 void SetEdgeFade(float width);
 
+// 0 off, 1-3 how far the middle of a sprite comes forward.
+void SetSpriteVolume(int level);
+
 // Trim applied before the picture is handed over; 1.0 leaves it alone, higher
 // darkens.
 void SetGamma(float gamma);

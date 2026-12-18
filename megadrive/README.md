@@ -37,6 +37,10 @@ Nel menu, **Depth mode** passa da `Layers` (strati separati) a `Warp`
 
 Tutti spenti all'inizio, si accendono e spengono dal menu:
 
+- **Sprite volume → Low / Medium / High**: dà volume ai personaggi. Ogni
+  sprite si "gonfia" verso di te, di più al centro e per niente sul contorno,
+  come un cuscino. Guardato di fronte resta identico pixel per pixel: cambia
+  solo la profondità.
 - **Pixel art filter → xBR**: arrotonda le scalette della pixel art. Lavora su
   ogni strato da solo, una volta per fotogramma del gioco (a 3x), così i
   contorni dei personaggi diventano lisci contro il vuoto e non si portano

@@ -47,7 +47,8 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
             kRecenter, kCloseItem, kItemCount };
 
 enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
-                   kUpscale, kScreenEffect, kDepthBlur, kEdgeFade, kPassthrough, kGamma,
+                   kSpriteVolume, kUpscale, kScreenEffect, kDepthBlur, kEdgeFade,
+                   kPassthrough, kGamma,
                    kRomFolder, kStorage, kSettingsBack, kSettingCount };
 
 enum class Page { Options, Settings, Controls, Roms, Folders };
@@ -91,7 +92,8 @@ bool g_mode_was_held = false;
 int EffectsKey(const vr::ScreenGeometry &screen)
 {
 	return screen.upscale + screen.screen_effect * 2 + screen.depth_blur * 8 +
-	       screen.edge_fade * 32 + (screen.passthrough ? 256 : 0);
+	       screen.edge_fade * 32 + (screen.passthrough ? 256 : 0) +
+	       screen.sprite_volume * 512;
 }
 
 // --- text -------------------------------------------------------------------
@@ -330,6 +332,7 @@ const char *SettingLabel(int item)
 		case kStereo:       return "Stereo depth";
 		case kDepthMode:    return "Depth mode";
 		case kSmoothing:    return "Smoothing";
+		case kSpriteVolume: return "Sprite volume";
 		case kUpscale:      return "Pixel art filter";
 		case kScreenEffect: return "Screen effect";
 		case kDepthBlur:    return "Depth blur";
@@ -359,6 +362,11 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 			static const char *kNames[] = {"Pixels", "Sharp", "Smooth", "Softer",
 			                               "Soft"};
 			return kNames[std::clamp(screen.filter, 0, vr::kFilterCount - 1)];
+		}
+		case kSpriteVolume:
+		{
+			static const char *kNames[] = {"off", "Low", "Medium", "High"};
+			return kNames[std::clamp(screen.sprite_volume, 0, vr::kSpriteVolumeCount - 1)];
 		}
 		case kUpscale:   return screen.upscale ? std::string("xBR") : std::string("off");
 		case kScreenEffect:
@@ -439,6 +447,13 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 						           0, vr::kFilterCount - 1);
 				break;
 
+			case kSpriteVolume:
+				if (!g_mode_held)
+					screen.sprite_volume =
+						std::clamp(screen.sprite_volume + (horizontal > 0.0f ? 1 : -1),
+						           0, vr::kSpriteVolumeCount - 1);
+				break;
+
 			case kUpscale:
 				if (!g_mode_held)
 					screen.upscale = horizontal > 0.0f ? 1 : 0;
@@ -506,7 +521,7 @@ void DrawSettings(const vr::ScreenGeometry &screen, uint16_t *pixels,
 	DrawHeader(pixels, width, height, "SETTINGS");
 
 	// Longer than the main page, so a size smaller to fit above the footer.
-	constexpr int kSettingRowHeight = 54;
+	constexpr int kSettingRowHeight = 52;
 	constexpr int kSettingScale = 3;
 
 	for (int item = 0; item < kSettingCount; item++)
