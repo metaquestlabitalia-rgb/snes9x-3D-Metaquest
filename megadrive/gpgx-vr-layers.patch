@@ -1,8 +1,8 @@
 diff --git a/core/vdp_render.c b/core/vdp_render.c
-index ae75fd9..9b83e71 100644
+index ae75fd9..4186eee 100644
 --- a/core/vdp_render.c
 +++ b/core/vdp_render.c
-@@ -581,6 +581,169 @@ static PIXEL_OUT_T pixel_lut_m4[0x40];
+@@ -581,6 +581,178 @@ static PIXEL_OUT_T pixel_lut_m4[0x40];
  /* Background & Sprite line buffers */
  static uint8 linebuf[2][0x200];
  
@@ -76,6 +76,15 @@ index ae75fd9..9b83e71 100644
 +
 +  if (width > vr_layers.pitch)
 +    width = vr_layers.pitch;
++
++  /* The scroll this line is drawn with: Plane A in the low half, Plane B in
++     the high half, as the renderer above reads them. */
++  if (row < VR_MAX_LINES)
++  {
++    uint32 xscroll = *(uint32 *)&vram[hscb + ((line & hscroll_mask) << 2)];
++    vr_layers.scroll_a[row] = (uint16)(xscroll & 0xFFFF);
++    vr_layers.scroll_b[row] = (uint16)(xscroll >> 16);
++  }
 +
 +  if (!vr_have_bg || !vr_have_obj)
 +  {
@@ -172,7 +181,7 @@ index ae75fd9..9b83e71 100644
  /* Sprite limit flag */
  static uint8 spr_ovr;
  
-@@ -1676,6 +1839,9 @@ void render_bg_m5(int line)
+@@ -1676,6 +1848,9 @@ void render_bg_m5(int line)
    }
  
    /* Merge background layers */
@@ -182,7 +191,7 @@ index ae75fd9..9b83e71 100644
    merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
  }
  
-@@ -1866,6 +2032,9 @@ void render_bg_m5_vs(int line)
+@@ -1866,6 +2041,9 @@ void render_bg_m5_vs(int line)
    }
  
    /* Merge background layers */
@@ -192,7 +201,7 @@ index ae75fd9..9b83e71 100644
    merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
  }
  
-@@ -2155,6 +2324,9 @@ void render_bg_m5_vs_enhanced(int line)
+@@ -2155,6 +2333,9 @@ void render_bg_m5_vs_enhanced(int line)
    }
  
    /* Merge background layers */
@@ -202,7 +211,7 @@ index ae75fd9..9b83e71 100644
    merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
  }
  
-@@ -2310,6 +2482,9 @@ void render_bg_m5_im2(int line)
+@@ -2310,6 +2491,9 @@ void render_bg_m5_im2(int line)
    }
  
    /* Merge background layers */
@@ -212,7 +221,7 @@ index ae75fd9..9b83e71 100644
    merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
  }
  
-@@ -2503,6 +2678,9 @@ void render_bg_m5_im2_vs(int line)
+@@ -2503,6 +2687,9 @@ void render_bg_m5_im2_vs(int line)
    }
  
    /* Merge background layers */
@@ -222,7 +231,7 @@ index ae75fd9..9b83e71 100644
    merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
  }
  
-@@ -4023,7 +4201,13 @@ void render_obj_m5_ste(int line)
+@@ -4023,7 +4210,13 @@ void render_obj_m5_ste(int line)
        spr_ovr = (pixelcount >= bitmap.viewport.w);
  
        /* Merge background & sprite layers */
@@ -237,7 +246,7 @@ index ae75fd9..9b83e71 100644
  
        /* Stop sprite rendering */
        return;
-@@ -4037,7 +4221,13 @@ void render_obj_m5_ste(int line)
+@@ -4037,7 +4230,13 @@ void render_obj_m5_ste(int line)
    spr_ovr = 0;
  
    /* Merge background & sprite layers */
@@ -251,7 +260,7 @@ index ae75fd9..9b83e71 100644
  }
  
  void render_obj_m5_im2(int line)
-@@ -4250,7 +4440,13 @@ void render_obj_m5_im2_ste(int line)
+@@ -4250,7 +4449,13 @@ void render_obj_m5_im2_ste(int line)
        spr_ovr = (pixelcount >= bitmap.viewport.w);
  
        /* Merge background & sprite layers */
@@ -266,7 +275,7 @@ index ae75fd9..9b83e71 100644
  
        /* Stop sprite rendering */
        return;
-@@ -4264,7 +4460,13 @@ void render_obj_m5_im2_ste(int line)
+@@ -4264,7 +4469,13 @@ void render_obj_m5_im2_ste(int line)
    spr_ovr = 0;
  
    /* Merge background & sprite layers */
@@ -280,7 +289,7 @@ index ae75fd9..9b83e71 100644
  }
  
  
-@@ -4870,6 +5072,18 @@ void render_line(int line)
+@@ -4870,6 +5081,18 @@ void render_line(int line)
      render_bg(line);
  
      /* Render sprite layer */
@@ -299,7 +308,7 @@ index ae75fd9..9b83e71 100644
      render_obj(line & 1);
  
      /* Left-most column blanking */
-@@ -4881,6 +5095,10 @@ void render_line(int line)
+@@ -4881,6 +5104,10 @@ void render_line(int line)
        }
      }
  
@@ -310,7 +319,7 @@ index ae75fd9..9b83e71 100644
      /* Parse sprites for next line */
      if (line < (bitmap.viewport.h - 1))
      {
-@@ -4909,6 +5127,10 @@ void render_line(int line)
+@@ -4909,6 +5136,10 @@ void render_line(int line)
  
      /* Blanked line */
      memset(&linebuf[0][0x20 - bitmap.viewport.x], 0x40, bitmap.viewport.w + 2*bitmap.viewport.x);
@@ -321,7 +330,7 @@ index ae75fd9..9b83e71 100644
    }
  
    /* Pixel color remapping */
-@@ -4918,6 +5140,10 @@ void render_line(int line)
+@@ -4918,6 +5149,10 @@ void render_line(int line)
  void blank_line(int line, int offset, int width)
  {
    memset(&linebuf[0][0x20 + offset], 0x40, width);

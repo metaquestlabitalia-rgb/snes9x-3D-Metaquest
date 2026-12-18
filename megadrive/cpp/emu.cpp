@@ -12,6 +12,8 @@ extern "C" {
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -65,6 +67,7 @@ struct Buffer {
 	std::vector<uint8_t>  layer_depth[kLayerCount];
 	uint8_t layer_priority[kLayerCount] = {};
 	bool layered = false;
+	std::vector<uint8_t> parallax = std::vector<uint8_t>(kLayerCount * kParallaxRows * 2);
 	int width = 0;
 	int height = 0;
 	uint64_t serial = 0;
@@ -166,6 +169,8 @@ void LoadSram()
 	}
 }
 
+void ResetParallax();
+
 // Mega Drive games often add up their own ROM at boot and compare the total
 // with the checksum in the header, showing a red screen if it does not match.
 // A translation or other hack changes the bytes without always updating that
@@ -230,6 +235,7 @@ bool LoadGame(const std::string &path)
 	system_reset();
 
 	g_fps.store(vdp_pal ? 50 : 60);
+	ResetParallax();
 	g_has_game.store(true);
 
 	const char *title = rominfo.international[0] && rominfo.international[0] != ' '
@@ -291,6 +297,97 @@ void ServiceStateRequests()
 		const bool ok = size > 0 && state_load(g_state_buffer.data()) > 0;
 		SetStateMessage(ok ? "Loaded slot " + std::to_string(slot)
 		                   : "Could not load slot " + std::to_string(slot));
+	}
+}
+
+// --- line parallax -------------------------------------------------------------
+//
+// Games scroll bands of Plane B (and sometimes Plane A) at different speeds to
+// fake depth: clouds slowly, hills faster, the ground with the camera.  The
+// speed of each line against Plane A's own says how far away it is meant to
+// be.  It can only be measured while the scene moves, so the estimate is
+// kept, and firmed up, over frames.
+
+struct LineEstimate {
+	float speed = 1.0f;       // against Plane A: 0 still, 1 the same, 2 twice
+	float confidence = 0.0f;
+};
+
+LineEstimate g_line_estimate[2][VR_MAX_LINES];   // [0] Plane B, [1] Plane A
+uint16_t g_last_scroll[2][VR_MAX_LINES];
+bool g_have_last_scroll = false;
+
+void ResetParallax()
+{
+	for (auto &plane : g_line_estimate)
+		for (auto &line : plane)
+			line = LineEstimate();
+	g_have_last_scroll = false;
+}
+
+void UpdateParallax(int height)
+{
+	const int lines = std::min(height, VR_MAX_LINES);
+	if (lines <= 0)
+		return;
+	const uint16_t *now[2] = {vr_layers.scroll_b, vr_layers.scroll_a};
+
+	if (g_have_last_scroll)
+	{
+		// Wrapping 16-bit differences: games keep the camera position there.
+		int16_t moved[2][VR_MAX_LINES];
+		for (int plane = 0; plane < 2; plane++)
+			for (int line = 0; line < lines; line++)
+				moved[plane][line] = static_cast<int16_t>(now[plane][line] - g_last_scroll[plane][line]);
+
+		// The camera's speed: what most of Plane A does.
+		int16_t sorted[VR_MAX_LINES];
+		std::copy(moved[1], moved[1] + lines, sorted);
+		std::nth_element(sorted, sorted + lines / 2, sorted + lines);
+		const float camera = sorted[lines / 2];
+
+		if (std::fabs(camera) >= 1.0f && std::fabs(camera) <= 48.0f)
+			for (int plane = 0; plane < 2; plane++)
+				for (int line = 0; line < lines; line++)
+				{
+					const int step = moved[plane][line];
+					if (std::abs(step) > 64)
+						continue;   // a jump, not a scroll: a scene change
+
+					float speed = step / camera;
+					if (speed < -0.25f || speed > 2.5f)
+						continue;   // moving against the camera: not parallax
+
+					// Plane A only ever comes forward: its still lines are
+					// usually a status bar, not something far away.
+					speed = std::clamp(speed, plane == 1 ? 1.0f : 0.0f, 2.0f);
+
+					LineEstimate &estimate = g_line_estimate[plane][line];
+					estimate.speed += (speed - estimate.speed) * 0.12f;
+					estimate.confidence = std::min(1.0f, estimate.confidence + 0.06f);
+				}
+	}
+
+	for (int plane = 0; plane < 2; plane++)
+		std::copy(now[plane], now[plane] + lines, g_last_scroll[plane]);
+	g_have_last_scroll = true;
+}
+
+void FillParallax(Buffer &buf, int height)
+{
+	std::fill(buf.parallax.begin(), buf.parallax.end(), 0);
+	const int lines = std::min(height, VR_MAX_LINES);
+	const int slots[2] = {LAYER_PLANE_B, LAYER_PLANE_A};
+
+	for (int plane = 0; plane < 2; plane++)
+	{
+		uint8_t *row = buf.parallax.data() + slots[plane] * kParallaxRows * 2;
+		for (int line = 0; line < lines; line++)
+		{
+			const LineEstimate &estimate = g_line_estimate[plane][line];
+			row[line * 2] = static_cast<uint8_t>(std::clamp(estimate.speed * 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f);
+			row[line * 2 + 1] = static_cast<uint8_t>(estimate.confidence * 255.0f + 0.5f);
+		}
 	}
 }
 
@@ -364,6 +461,12 @@ void PublishFrame()
 			if (slot == LAYER_WINDOW && buf.layer_priority[slot] != 0)
 				buf.layer_priority[slot] = 255;
 		}
+
+	if (buf.layered)
+	{
+		UpdateParallax(height);
+		FillParallax(buf, height);
+	}
 
 	buf.width = width;
 	buf.height = height;
@@ -496,6 +599,11 @@ bool AcquireFrame(Frame &out, uint64_t since)
 	out.pitch_pixels = kMaxW;
 	out.serial = buf.serial;
 	out.layered = buf.layered;
+	if (buf.layered)
+	{
+		out.row_parallax = buf.parallax.data();
+		out.parallax_reference = LAYER_PLANE_A;
+	}
 
 	for (int layer = 0; layer < kLayerCount; layer++)
 	{

@@ -47,7 +47,7 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
             kRecenter, kCloseItem, kItemCount };
 
 enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
-                   kSpriteVolume, kUpscale, kScreenEffect, kDepthBlur, kEdgeFade,
+                   kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kDepthBlur, kEdgeFade,
                    kPassthrough, kGamma,
                    kRomFolder, kStorage, kSettingsBack, kSettingCount };
 
@@ -93,7 +93,7 @@ int EffectsKey(const vr::ScreenGeometry &screen)
 {
 	return screen.upscale + screen.screen_effect * 2 + screen.depth_blur * 8 +
 	       screen.edge_fade * 32 + (screen.passthrough ? 256 : 0) +
-	       screen.sprite_volume * 512;
+	       screen.sprite_volume * 512 + (screen.line_parallax ? 2048 : 0);
 }
 
 // --- text -------------------------------------------------------------------
@@ -332,6 +332,7 @@ const char *SettingLabel(int item)
 		case kStereo:       return "Stereo depth";
 		case kDepthMode:    return "Depth mode";
 		case kSmoothing:    return "Smoothing";
+		case kLineParallax: return "Line parallax";
 		case kSpriteVolume: return "Sprite volume";
 		case kUpscale:      return "Pixel art filter";
 		case kScreenEffect: return "Screen effect";
@@ -363,6 +364,7 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 			                               "Soft"};
 			return kNames[std::clamp(screen.filter, 0, vr::kFilterCount - 1)];
 		}
+		case kLineParallax: return screen.line_parallax ? std::string("on") : std::string("off");
 		case kSpriteVolume:
 		{
 			static const char *kNames[] = {"off", "Low", "Medium", "High"};
@@ -447,6 +449,11 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 						           0, vr::kFilterCount - 1);
 				break;
 
+			case kLineParallax:
+				if (!g_mode_held)
+					screen.line_parallax = horizontal > 0.0f;
+				break;
+
 			case kSpriteVolume:
 				if (!g_mode_held)
 					screen.sprite_volume =
@@ -521,7 +528,7 @@ void DrawSettings(const vr::ScreenGeometry &screen, uint16_t *pixels,
 	DrawHeader(pixels, width, height, "SETTINGS");
 
 	// Longer than the main page, so a size smaller to fit above the footer.
-	constexpr int kSettingRowHeight = 52;
+	constexpr int kSettingRowHeight = 50;
 	constexpr int kSettingScale = 3;
 
 	for (int item = 0; item < kSettingCount; item++)

@@ -48,6 +48,12 @@ GLuint g_puff_texture = 0;
 std::vector<uint8_t> g_puff;
 std::vector<uint8_t> g_puff_distance;
 int g_sprite_volume = 0;
+
+// Line parallax, one row per scanline and one line per layer.
+GLuint g_parallax_texture = 0;
+bool g_line_parallax = true;
+bool g_parallax_valid = false;
+int g_parallax_reference = -1;
 float g_stereo = 0.02f;
 bool g_puff_valid = false;
 float g_edge_fade = 0.0f;
@@ -166,6 +172,12 @@ uniform float uEdgeFade;
 // Sprite volume: per-texel thickness of the sprite layer (0 at the outline,
 // 1 well inside), and how far that brings it forward.
 uniform sampler2D uPuff;
+
+// Line parallax: per scanline and layer, scroll speed against the reference
+// layer (halved) and how sure that is.
+uniform sampler2D uRowParallax;
+uniform bool uParallax;
+uniform int uParallaxReference;
 uniform float uPuffStrength;
 uniform float uPuffLayer;
 uniform vec2 uScanGrid;      // source columns and lines the effect follows
@@ -340,6 +352,25 @@ float LayerDisplacement(int i, vec2 base, float mode7Shift)
         return uBackdropShift * (1.0 - texture(uObjectDepth, base).r);
     if (uLayerMode7[i] > 0.5)
         return mode7Shift;
+
+    if (uParallax)
+    {
+        // A line that scrolls at the reference layer's speed sits at that
+        // layer's depth; one that stands still while the scene moves is at
+        // the far end; one twice as fast is on the screen plane.  How sure
+        // the estimate is decides how much it overrides the layer's depth.
+        int row = int(base.y * uSourceSize.y);
+        vec2 estimate = texelFetch(uRowParallax, ivec2(row, i), 0).rg;
+        if (estimate.g > 0.0)
+        {
+            float speed = estimate.r * 2.0;
+            float reference = uLayerShift[uParallaxReference];
+            float shift = speed >= 1.0 ? reference * (2.0 - speed)
+                                       : mix(uBackdropShift, reference, speed);
+            return mix(uLayerShift[i], shift, estimate.g);
+        }
+    }
+
     return uLayerShift[i];
 }
 
@@ -1145,6 +1176,14 @@ bool Init()
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
 
+	glGenTextures(1, &g_parallax_texture);
+	glBindTexture(GL_TEXTURE_2D, g_parallax_texture);
+	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG8, emu::kParallaxRows, emu::kLayerCount);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
 	glGenTextures(1, &g_puff_texture);
 	glBindTexture(GL_TEXTURE_2D, g_puff_texture);
 	glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, kTexWidth, kTexHeight);
@@ -1265,6 +1304,20 @@ void UploadFrame(const emu::Frame &frame)
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 	}
 
+	g_parallax_valid = false;
+	if (g_layered && g_line_parallax && frame.row_parallax && g_parallax_texture &&
+	    frame.parallax_reference >= 0)
+	{
+		glBindTexture(GL_TEXTURE_2D, g_parallax_texture);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, emu::kParallaxRows, emu::kLayerCount,
+		                GL_RG, GL_UNSIGNED_BYTE, frame.row_parallax);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+		g_parallax_reference = frame.parallax_reference;
+		g_parallax_valid = true;
+	}
+
 	g_puff_valid = false;
 	if (g_layered && g_sprite_volume > 0 && g_puff_texture &&
 	    g_layer_priority[kSpriteLayer] != 0)
@@ -1282,6 +1335,11 @@ void UploadFrame(const emu::Frame &frame)
 		RunUpscale(frame);
 	else
 		g_upscaled_valid = false;
+}
+
+void SetLineParallax(bool enabled)
+{
+	g_line_parallax = enabled;
 }
 
 void SetSpriteVolume(int level, float stereo)
@@ -1447,6 +1505,13 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 	// picture has two texels to each of them.
 	glUniform1f(glGetUniformLocation(g_program, "uEdgeFade"), g_edge_fade);
 
+	glActiveTexture(GL_TEXTURE9);
+	glBindTexture(GL_TEXTURE_2D, g_parallax_texture);
+	glUniform1i(glGetUniformLocation(g_program, "uRowParallax"), 9);
+	glUniform1i(glGetUniformLocation(g_program, "uParallax"), g_parallax_valid ? 1 : 0);
+	glUniform1i(glGetUniformLocation(g_program, "uParallaxReference"),
+	            g_parallax_reference < 0 ? 0 : g_parallax_reference);
+
 	// Sprite volume: how far apart the two eyes see the middle of a sprite,
 	// in metres on the screen, beyond where its layer already is.  Set apart
 	// from the depth between layers, which is only a few pixels: as a share
@@ -1526,6 +1591,8 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 	glActiveTexture(GL_TEXTURE7);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 	glActiveTexture(GL_TEXTURE8);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glActiveTexture(GL_TEXTURE9);
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	if (g_eye_dumps_pending > 0)

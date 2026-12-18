@@ -22,6 +22,8 @@ constexpr int kLayerCount = 5;   // BG1 to BG4, then sprites
 // their own, which is what lets a displaced layer uncover the one behind it
 // instead of smearing.  `layer_priority` is that layer's dominant priority
 // value, and zero means the layer was not drawn this frame.
+constexpr int kParallaxRows = 512;
+
 struct Frame {
 	const uint16_t *pixels = nullptr;   // RGB565
 	const uint8_t  *depth  = nullptr;
@@ -40,6 +42,13 @@ struct Frame {
 	// one case where the SNES hands us real depth rather than layer order:
 	// `mode7_depth` is that distance per row, normalised, and the layers it
 	// applies to are flagged rather than taking a single flat depth.
+	// Line parallax: for each line of each layer, how fast it scrolls
+	// against the reference layer (halved, so 255 is twice as fast) and how
+	// sure that estimate is, two bytes per line, kParallaxRows lines per
+	// layer.  Null where the core offers none.
+	const uint8_t *row_parallax = nullptr;
+	int parallax_reference = -1;
+
 	bool mode7 = false;
 	const uint8_t *mode7_depth = nullptr;   // one entry per scanline
 	bool layer_mode7[kLayerCount] = {};

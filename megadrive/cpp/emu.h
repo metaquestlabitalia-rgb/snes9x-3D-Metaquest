@@ -33,6 +33,8 @@ enum Layer {
 // arrive on their own, which is what lets a displaced layer uncover the one
 // behind it instead of smearing.  `layer_priority` is that layer's dominant
 // priority value, and zero means the layer was not drawn this frame.
+constexpr int kParallaxRows = 512;
+
 struct Frame {
 	const uint16_t *pixels = nullptr;   // RGB565
 	const uint8_t  *depth  = nullptr;
@@ -48,6 +50,13 @@ struct Frame {
 
 	// The SNES frontend's Mode 7 ground plane.  The Mega Drive has nothing
 	// like it, so these stay off; they are kept so the renderer is shared.
+	// Line parallax: for each line of each layer, how fast it scrolls
+	// against the reference layer (halved, so 255 is twice as fast) and how
+	// sure that estimate is, two bytes per line, kParallaxRows lines per
+	// layer.  Null where the core offers none.
+	const uint8_t *row_parallax = nullptr;
+	int parallax_reference = -1;
+
 	bool mode7 = false;
 	const uint8_t *mode7_depth = nullptr;
 	bool layer_mode7[kLayerCount] = {};

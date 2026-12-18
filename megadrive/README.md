@@ -37,6 +37,14 @@ Nel menu, **Depth mode** passa da `Layers` (strati separati) a `Warp`
 
 Tutti spenti all'inizio, si accendono e spengono dal menu:
 
+- **Line parallax → on** (acceso di default): i giochi Mega Drive fanno la
+  parallasse facendo scorrere fasce di righe a velocità diverse dentro lo
+  stesso piano, per esempio nuvole lente, colline più veloci e prato veloce
+  come la telecamera. L'emulatore misura quanto scorre ogni riga rispetto al
+  Piano A e mette ogni fascia alla profondità che quella velocità indica:
+  ferma vuol dire in fondo, alla stessa velocità vuol dire alla profondità del
+  livello. Si può misurare solo quando lo scenario si muove, quindi le fasce
+  prendono la loro profondità dopo i primi passi e da lì la tengono.
 - **Sprite volume → Low / Medium / High**: dà volume ai personaggi. Ogni
   sprite si "gonfia" verso di te, di più al centro e per niente sul contorno,
   come un cuscino; con High il centro esce di quasi un metro. Guardato di fronte resta identico pixel per pixel: cambia

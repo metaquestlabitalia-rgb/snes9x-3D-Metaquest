@@ -301,6 +301,8 @@ void LoadScreenConfig()
 		else if (key == "screenfx")
 			g_app.screen.screen_effect =
 				std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+		else if (key == "lineparallax")
+			g_app.screen.line_parallax = atoi(value.c_str()) != 0;
 		else if (key == "spritevolume")
 			g_app.screen.sprite_volume =
 				std::clamp(atoi(value.c_str()), 0, vr::kSpriteVolumeCount - 1);
@@ -337,6 +339,7 @@ void SaveScreenConfig()
 	fprintf(file, "depthblur=%d\n", g_app.screen.depth_blur);
 	fprintf(file, "edgefade=%d\n", g_app.screen.edge_fade);
 	fprintf(file, "spritevolume=%d\n", g_app.screen.sprite_volume);
+	fprintf(file, "lineparallax=%d\n", g_app.screen.line_parallax ? 1 : 0);
 	fprintf(file, "passthrough=%d\n", g_app.screen.passthrough ? 1 : 0);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
@@ -1724,6 +1727,7 @@ void android_main(android_app *app)
 		renderer::SetEffects(g_app.screen.upscale, g_app.screen.screen_effect,
 		                     g_app.screen.depth_blur);
 		renderer::SetSpriteVolume(g_app.screen.sprite_volume, g_app.screen.stereo);
+		renderer::SetLineParallax(g_app.screen.line_parallax);
 		renderer::SetEdgeFade(vr::kEdgeFadeWidths[std::clamp(g_app.screen.edge_fade, 0,
 		                                                     vr::kEdgeFadeCount - 1)]);
 		SetPassthrough(g_app.screen.passthrough);

@@ -41,6 +41,8 @@ enum
 #define VR_COVER_A_HIGH      50
 #define VR_COVER_SPRITE_HIGH 60
 
+#define VR_MAX_LINES 256
+
 typedef struct
 {
   /* Set by the frontend. */
@@ -54,6 +56,13 @@ typedef struct
   /* Set by the core, per frame.  Cleared by the frontend before each frame. */
   int frame_ok;                    /* every displayed line could be split */
   int used[VR_LAYER_COUNT];        /* pixels each layer covered */
+
+  /* Horizontal scroll of each displayed line, Plane A and Plane B, as the
+     game wrote it.  Games draw their parallax by scrolling bands of lines at
+     different speeds, so how fast a line scrolls against the rest says how
+     far away the game means it to be. */
+  uint16 scroll_a[VR_MAX_LINES];
+  uint16 scroll_b[VR_MAX_LINES];
 } vr_layers_t;
 
 extern vr_layers_t vr_layers;

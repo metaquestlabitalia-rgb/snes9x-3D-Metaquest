@@ -56,6 +56,10 @@ struct ScreenGeometry {
 	// Gives the sprites some volume: each one bulges towards the player,
 	// most in the middle and not at all at its outline.  0 off, then more.
 	int sprite_volume = 0;
+
+	// Each band of a layer at the depth its scrolling speed gives it, so a
+	// game's own parallax becomes real depth.
+	bool line_parallax = true;
 };
 
 constexpr int kSpriteVolumeCount = 4;
