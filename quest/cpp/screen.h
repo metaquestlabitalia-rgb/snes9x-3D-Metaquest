@@ -60,7 +60,15 @@ struct ScreenGeometry {
 	// Each band of a layer at the depth its scrolling speed gives it, so a
 	// game's own parallax becomes real depth.
 	bool line_parallax = true;
+
+	// Headset refresh rate: 0 picks the one that suits the game best (120 Hz
+	// for a 60 Hz game where the headset offers it), otherwise an entry of
+	// kDisplayRates.  A lower rate leaves the headset more time per frame.
+	int display_rate = 0;
 };
+
+constexpr int kDisplayRates[] = {0, 72, 90, 120};
+constexpr int kDisplayRateCount = 4;
 
 constexpr int kSpriteVolumeCount = 4;
 

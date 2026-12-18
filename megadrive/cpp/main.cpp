@@ -170,6 +170,7 @@ struct App {
 	float display_rate = 0.0f;   // what the runtime is actually running at
 	float desired_rate = 0.0f;
 	int rate_chosen_for_fps = 0;
+	int rate_chosen_for_setting = -1;
 
 	EGLDisplay egl_display = EGL_NO_DISPLAY;
 	EGLContext egl_context = EGL_NO_CONTEXT;
@@ -303,6 +304,8 @@ void LoadScreenConfig()
 		else if (key == "screenfx")
 			g_app.screen.screen_effect =
 				std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+		else if (key == "displayrate")
+			g_app.screen.display_rate = std::clamp(atoi(value.c_str()), 0, vr::kDisplayRateCount - 1);
 		else if (key == "lineparallax")
 			g_app.screen.line_parallax = atoi(value.c_str()) != 0;
 		else if (key == "spritevolume")
@@ -342,6 +345,7 @@ void SaveScreenConfig()
 	fprintf(file, "edgefade=%d\n", g_app.screen.edge_fade);
 	fprintf(file, "spritevolume=%d\n", g_app.screen.sprite_volume);
 	fprintf(file, "lineparallax=%d\n", g_app.screen.line_parallax ? 1 : 0);
+	fprintf(file, "displayrate=%d\n", g_app.screen.display_rate);
 	fprintf(file, "passthrough=%d\n", g_app.screen.passthrough ? 1 : 0);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
@@ -732,9 +736,14 @@ void ChooseRefreshRate(int fps)
 	float best = 0.0f;
 	float best_score = -1e9f;
 
+	// Chosen by the player: the available rate closest to it.
+	const int setting = std::clamp(g_app.screen.display_rate, 0, vr::kDisplayRateCount - 1);
+	const float wanted = static_cast<float>(vr::kDisplayRates[setting]);
+
 	for (float rate : g_app.refresh_rates)
 	{
-		const float score = ScoreRefreshRate(rate, fps);
+		const float score = wanted > 0.0f ? -std::fabs(rate - wanted)
+		                                  : ScoreRefreshRate(rate, fps);
 		if (score > best_score)
 		{
 			best_score = score;
@@ -743,6 +752,7 @@ void ChooseRefreshRate(int fps)
 	}
 
 	g_app.rate_chosen_for_fps = fps;
+	g_app.rate_chosen_for_setting = setting;
 
 	if (best <= 0.0f || best == g_app.desired_rate)
 		return;
@@ -1736,7 +1746,8 @@ void android_main(android_app *app)
 
 		// Re-picked when the cartridge changes, since PAL and NTSC want
 		// different display rates.
-		if (emu::FramesPerSecond() != g_app.rate_chosen_for_fps)
+		if (emu::FramesPerSecond() != g_app.rate_chosen_for_fps ||
+		    g_app.screen.display_rate != g_app.rate_chosen_for_setting)
 			ChooseRefreshRate(emu::FramesPerSecond());
 
 		switch (action)
