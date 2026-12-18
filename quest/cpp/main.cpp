@@ -1186,8 +1186,17 @@ int32_t OnInputEvent(android_app *app, AInputEvent *event)
 
 	if (type == AINPUT_EVENT_TYPE_MOTION && (source & AINPUT_SOURCE_JOYSTICK))
 	{
+		// Xbox pads report the d-pad on the hat axes and the triggers on
+		// LTRIGGER/RTRIGGER (some on BRAKE/GAS instead), not as key presses.
+		const float lt = std::max(AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_LTRIGGER, 0),
+		                          AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_BRAKE, 0));
+		const float rt = std::max(AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RTRIGGER, 0),
+		                          AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_GAS, 0));
 		input::HandleAndroidAxis(AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_X, 0),
-		                         AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Y, 0));
+		                         AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Y, 0),
+		                         AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_X, 0),
+		                         AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_Y, 0),
+		                         lt, rt);
 		return 1;
 	}
 

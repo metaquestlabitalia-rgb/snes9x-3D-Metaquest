@@ -48,6 +48,6 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 
 // Feeds a button coming from an Android gamepad rather than a Touch controller.
 bool HandleAndroidKey(int32_t keycode, bool pressed);
-bool HandleAndroidAxis(float x, float y);
+bool HandleAndroidAxis(float x, float y, float hat_x, float hat_y, float l_trigger, float r_trigger);
 
 } // namespace input

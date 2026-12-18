@@ -59,6 +59,33 @@ float g_repeat_timer = 0.0f;
 // Gamepad state is merged with the controller state so either can drive the pad.
 bool g_pad_buttons[emu::BTN_COUNT] = {};
 
+// Directions from a gamepad come from three places at once: d-pad keys (most
+// pads), the hat axes (Xbox and many others report the d-pad this way, not as
+// keys) and the left stick.  Each keeps its own state so letting go of one
+// does not release a direction another is still holding.
+bool g_pad_dpad_keys[4] = {};   // left, right, up, down
+bool g_pad_hat[4] = {};
+bool g_pad_stick[4] = {};
+bool g_pad_trigger_l = false, g_pad_trigger_r = false;
+bool g_pad_l_key = false, g_pad_r_key = false;
+
+// Opening the options menu from a gamepad: the guide/home button, a click of
+// the left stick, or Select and Start together.
+bool g_pad_menu_down = false;
+bool g_pad_menu_was_down = false;
+
+bool PadDir(int i) { return g_pad_dpad_keys[i] || g_pad_hat[i] || g_pad_stick[i]; }
+
+void RefreshPadDirections()
+{
+	g_pad_buttons[emu::BTN_LEFT]  = PadDir(0);
+	g_pad_buttons[emu::BTN_RIGHT] = PadDir(1);
+	g_pad_buttons[emu::BTN_UP]    = PadDir(2);
+	g_pad_buttons[emu::BTN_DOWN]  = PadDir(3);
+	g_pad_buttons[emu::BTN_L] = g_pad_l_key || g_pad_trigger_l;
+	g_pad_buttons[emu::BTN_R] = g_pad_r_key || g_pad_trigger_r;
+}
+
 XrPath ToPath(XrInstance instance, const char *text)
 {
 	XrPath path = XR_NULL_PATH;
@@ -271,6 +298,22 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 		g_menu_was_down = down;
 	}
 
+	{
+		const bool combo = g_pad_buttons[emu::BTN_SELECT] && g_pad_buttons[emu::BTN_START];
+		const bool down = g_pad_menu_down || combo;
+		if (down && !g_pad_menu_was_down)
+		{
+			controls.menu_toggle = true;
+			// Select+Start opened it: do not also send them to the game.
+			if (combo)
+			{
+				g_pad_buttons[emu::BTN_SELECT] = false;
+				g_pad_buttons[emu::BTN_START] = false;
+			}
+		}
+		g_pad_menu_was_down = down;
+	}
+
 	for (int i = 0; i < kPhysicalCount; i++)
 	{
 		get.action = g_inputs[i].handle;
@@ -311,11 +354,17 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 		controls.menu_activate = activate_down && !g_activate_was_down;
 		g_activate_was_down = activate_down;
 
-		if (stick_ok)
-		{
-			const float x = stick.currentState.x;
-			const float y = stick.currentState.y;
+		float x = stick_ok ? stick.currentState.x : 0.0f;
+		float y = stick_ok ? stick.currentState.y : 0.0f;
 
+		// A gamepad drives the menu as well, so it can be used with the
+		// Touch controllers put down.
+		if (g_pad_buttons[emu::BTN_UP])    y =  1.0f;
+		if (g_pad_buttons[emu::BTN_DOWN])  y = -1.0f;
+		if (g_pad_buttons[emu::BTN_LEFT])  x = -1.0f;
+		if (g_pad_buttons[emu::BTN_RIGHT]) x =  1.0f;
+
+		{
 			// Up on the stick is +y, but the menu counts rows downwards.
 			const int direction = y > kMenuDeadzone ? -1 : (y < -kMenuDeadzone ? 1 : 0);
 
@@ -345,34 +394,43 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 	g_activate_was_down = activate_down;
 	g_repeat_direction = 0;
 
-	// Left thumbstick drives the d-pad.
-	if (stick_ok)
-	{
-		SetDpad(0, emu::BTN_LEFT,  stick.currentState.x < -kStickDeadzone || g_pad_buttons[emu::BTN_LEFT]);
-		SetDpad(1, emu::BTN_RIGHT, stick.currentState.x >  kStickDeadzone || g_pad_buttons[emu::BTN_RIGHT]);
-		SetDpad(2, emu::BTN_DOWN,  stick.currentState.y < -kStickDeadzone || g_pad_buttons[emu::BTN_DOWN]);
-		SetDpad(3, emu::BTN_UP,    stick.currentState.y >  kStickDeadzone || g_pad_buttons[emu::BTN_UP]);
-	}
+	// Left thumbstick drives the d-pad, and so does a gamepad.  The gamepad
+	// must work with the Touch controllers asleep, when the stick action is
+	// not active at all.
+	const float sx = stick_ok ? stick.currentState.x : 0.0f;
+	const float sy = stick_ok ? stick.currentState.y : 0.0f;
+	SetDpad(0, emu::BTN_LEFT,  sx < -kStickDeadzone || g_pad_buttons[emu::BTN_LEFT]);
+	SetDpad(1, emu::BTN_RIGHT, sx >  kStickDeadzone || g_pad_buttons[emu::BTN_RIGHT]);
+	SetDpad(2, emu::BTN_DOWN,  sy < -kStickDeadzone || g_pad_buttons[emu::BTN_DOWN]);
+	SetDpad(3, emu::BTN_UP,    sy >  kStickDeadzone || g_pad_buttons[emu::BTN_UP]);
 }
 
 bool HandleAndroidKey(int32_t keycode, bool pressed)
 {
-	emu::Button button;
+	switch (keycode)
+	{
+		case AKEYCODE_DPAD_LEFT:   g_pad_dpad_keys[0] = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_DPAD_RIGHT:  g_pad_dpad_keys[1] = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_DPAD_UP:     g_pad_dpad_keys[2] = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_DPAD_DOWN:   g_pad_dpad_keys[3] = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_BUTTON_L1:
+		case AKEYCODE_BUTTON_L2:   g_pad_l_key = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_BUTTON_R1:
+		case AKEYCODE_BUTTON_R2:   g_pad_r_key = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_BUTTON_MODE:
+		case AKEYCODE_BUTTON_THUMBL: g_pad_menu_down = pressed; return true;
+		default: break;
+	}
 
+	emu::Button button;
 	switch (keycode)
 	{
 		case AKEYCODE_BUTTON_A:      button = emu::BTN_B; break;
 		case AKEYCODE_BUTTON_B:      button = emu::BTN_A; break;
 		case AKEYCODE_BUTTON_X:      button = emu::BTN_Y; break;
 		case AKEYCODE_BUTTON_Y:      button = emu::BTN_X; break;
-		case AKEYCODE_BUTTON_L1:     button = emu::BTN_L; break;
-		case AKEYCODE_BUTTON_R1:     button = emu::BTN_R; break;
 		case AKEYCODE_BUTTON_START:  button = emu::BTN_START; break;
 		case AKEYCODE_BUTTON_SELECT: button = emu::BTN_SELECT; break;
-		case AKEYCODE_DPAD_UP:       button = emu::BTN_UP; break;
-		case AKEYCODE_DPAD_DOWN:     button = emu::BTN_DOWN; break;
-		case AKEYCODE_DPAD_LEFT:     button = emu::BTN_LEFT; break;
-		case AKEYCODE_DPAD_RIGHT:    button = emu::BTN_RIGHT; break;
 		default: return false;
 	}
 
@@ -380,12 +438,22 @@ bool HandleAndroidKey(int32_t keycode, bool pressed)
 	return true;
 }
 
-bool HandleAndroidAxis(float x, float y)
+bool HandleAndroidAxis(float x, float y, float hat_x, float hat_y, float l_trigger, float r_trigger)
 {
-	g_pad_buttons[emu::BTN_LEFT]  = x < -kStickDeadzone;
-	g_pad_buttons[emu::BTN_RIGHT] = x >  kStickDeadzone;
-	g_pad_buttons[emu::BTN_UP]    = y < -kStickDeadzone;
-	g_pad_buttons[emu::BTN_DOWN]  = y >  kStickDeadzone;
+	g_pad_stick[0] = x < -kStickDeadzone;
+	g_pad_stick[1] = x >  kStickDeadzone;
+	g_pad_stick[2] = y < -kStickDeadzone;
+	g_pad_stick[3] = y >  kStickDeadzone;
+
+	g_pad_hat[0] = hat_x < -0.5f;
+	g_pad_hat[1] = hat_x >  0.5f;
+	g_pad_hat[2] = hat_y < -0.5f;
+	g_pad_hat[3] = hat_y >  0.5f;
+
+	g_pad_trigger_l = l_trigger > 0.5f;
+	g_pad_trigger_r = r_trigger > 0.5f;
+
+	RefreshPadDirections();
 	return true;
 }
 
