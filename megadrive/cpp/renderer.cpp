@@ -1,6 +1,7 @@
 #include "renderer.h"
 #include "log.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -27,6 +28,22 @@ bool g_layer_mode7[emu::kLayerCount] = {};
 int g_filter = 1;
 float g_gamma = 1.0f;
 GLuint g_overlay_texture = 0;
+
+// Pixel-art upscale: one slice per layer plus the composite, big enough for
+// 4x a 320x240 picture or 2x the SNES's widest and tallest.
+constexpr int kUpscaledWidth = 1280;
+constexpr int kUpscaledHeight = 960;
+GLuint g_upscaled = 0;
+GLuint g_upscale_program = 0;
+GLuint g_upscale_fbo[emu::kLayerCount + 1] = {};
+bool g_upscale_enabled = false;
+bool g_upscaled_valid = false;
+float g_upscale_factor = 1.0f;
+
+int g_screen_effect = 0;
+int g_depth_blur = 0;
+int g_frame_width = 256;
+int g_frame_height = 224;
 GLuint g_overlay_program = 0;
 int g_overlay_width = 0;
 int g_overlay_height = 0;
@@ -115,6 +132,24 @@ uniform float uFilterMode;   // 0 nearest, 1 blended edge, 2 bilinear
 uniform float uFilterWidth;  // how many texels wide that edge blend is
 uniform float uGamma;        // trim, 1.0 leaves the picture alone
 
+// Pixel-art upscale: each layer redrawn at a whole multiple of its size with
+// its staircases smoothed, alpha included, once per emulated frame.  Without
+// the layer split it is the composite instead, in the last slice.
+// Premultiplied colour.
+uniform bool uUpscaled;
+uniform sampler2DArray uUpscaledLayers;
+uniform float uUpscaleFactor;
+uniform vec2 uUpscaledSize;
+
+// Depth blur: how far, in source texels, each layer is spread, and the
+// backdrop behind them all.
+uniform float uLayerBlur[LAYERS];
+uniform float uBackdropBlur;
+
+// Screen effect: 0 none, 1 scanlines, 2 scanlines and aperture grille.
+uniform float uScreenEffect;
+uniform vec2 uScanGrid;      // source columns and lines the effect follows
+
 
 // The swapchain is sRGB, so whatever is written gets encoded on the way in.
 // The picture is already display-referred, so it is taken back to linear here
@@ -131,6 +166,9 @@ vec3 ToLinear(vec3 colour)
 // derivatives are only defined where every fragment in a quad takes the same
 // path, and the sampling below happens inside branches that differ per pixel.
 vec2 gTexelScale;
+
+// Same for the scanline grid.
+vec2 gGridScale;
 
 // How much of the neighbouring texel to mix in, per axis.
 //
@@ -202,6 +240,69 @@ vec4 SampleLayer(vec2 uv, float layer)
     return vec4(total / sum, 1.0);
 }
 
+// The four diagonal neighbours at `radius` source texels, for the depth blur.
+// A rotated grid rather than a square one, so four taps cover both axes.
+vec2 BlurOffset(int tap, float radius)
+{
+    vec2 dir = tap == 0 ? vec2(0.5, 1.0) : tap == 1 ? vec2(-1.0, 0.5)
+             : tap == 2 ? vec2(-0.5, -1.0) : vec2(1.0, -0.5);
+    return dir * (radius * 0.8944) / uSourceSize;
+}
+
+// SampleLayer spread over a small disc, for a layer the depth blur softens.
+// Taps that land outside the layer drop out, so its edge stays where it is.
+vec4 SampleLayerBlurred(vec2 uv, float layer, float radius)
+{
+    vec4 centre = SampleLayer(uv, layer);
+    if (radius < 0.05)
+        return centre;
+
+    vec3 total = centre.rgb * 2.0;
+    float sum = 2.0;
+    for (int tap = 0; tap < 4; tap++)
+    {
+        vec2 point = uv + BlurOffset(tap, radius);
+        float covered = step(0.5 / 255.0, texture(uLayerCoverage, vec3(point, layer)).r);
+        total += texture(uLayerColour, vec3(point, layer)).rgb * covered;
+        sum += covered;
+    }
+    return vec4(total / sum, 1.0);
+}
+
+vec3 SampleFrame(vec2 uv, float radius)
+{
+    vec3 centre = texture(uFrame, SharpUV(uv)).rgb;
+    if (radius < 0.05)
+        return centre;
+
+    vec3 total = centre * 2.0;
+    for (int tap = 0; tap < 4; tap++)
+        total += texture(uFrame, uv + BlurOffset(tap, radius)).rgb;
+    return total / 6.0;
+}
+
+// The upscaled slices are addressed in their own texels: source texel times
+// the factor.
+vec4 SampleUpscaled(vec2 uv, float slice)
+{
+    vec2 point = uv * uSourceSize * uUpscaleFactor / uUpscaledSize;
+    return texture(uUpscaledLayers, vec3(point, slice));
+}
+
+vec4 SampleUpscaledBlurred(vec2 uv, float slice, float radius)
+{
+    vec4 centre = SampleUpscaled(uv, slice);
+    if (radius < 0.05)
+        return centre;
+
+    // Premultiplied, so a plain average blurs the edge's alpha along with
+    // its colour.
+    vec4 total = centre * 2.0;
+    for (int tap = 0; tap < 4; tap++)
+        total += SampleUpscaled(uv + BlurOffset(tap, radius), slice);
+    return total / 6.0;
+}
+
 // Priority values are an ordering, not a distance: two adjacent layers differ
 // by one, wherever in the range they happen to sit.  The ramp spreads whatever
 // layers this scene actually uses evenly between the backdrop and the screen
@@ -212,70 +313,134 @@ float LayerDepth(vec2 uv)
     return texture(uRamp, vec2(priority * (255.0 / 256.0) + (0.5 / 256.0), 0.5)).r;
 }
 
-void main()
+// How far layer i moves at this pixel.
+float LayerDisplacement(int i, vec2 base, float mode7Shift)
 {
-    vec2 base = vec2(vUV.x, 1.0 - vUV.y) * uVisible;
-    gTexelScale = max(fwidth(base * uSourceSize), vec2(1e-4));
+    if (uObjectLayer == float(i))
+        return uBackdropShift * (1.0 - texture(uObjectDepth, base).r);
+    if (uLayerMode7[i] > 0.5)
+        return mode7Shift;
+    return uLayerShift[i];
+}
 
-    if (uLayered)
+float Mode7Shift(vec2 base)
+{
+    // Mode 7 rows each sit at their own distance, so that layer's
+    // displacement is read per row instead of being one value for the
+    // whole layer.  This is the one case where the depth is real
+    // geometry rather than an ordering.
+    float row = base.y / uVisible.y;
+    return uBackdropShift * (1.0 - texture(uMode7Depth, vec2(row, 0.5)).r);
+}
+
+vec3 Layered(vec2 base)
+{
+    // Whichever layer has the highest priority at this pixel wins, which
+    // is the same rule the core's own compositing uses.
+    float bestPriority = 0.0;
+    vec2 bestUV = base;
+    float bestLayer = -1.0;
+    float bestBlur = 0.0;
+    float mode7Shift = Mode7Shift(base);
+
+    for (int i = 0; i < LAYERS; i++)
     {
-        // Whichever layer has the highest priority at this pixel wins, which
-        // is the same rule the core's own compositing uses.
-        float bestPriority = 0.0;
-        vec2 bestUV = base;
-        float bestLayer = -1.0;
+        if (uLayerActive[i] < 0.5)
+            continue;
 
-        // Mode 7 rows each sit at their own distance, so that layer's
-        // displacement is read per row instead of being one value for the
-        // whole layer.  This is the one case where the depth is real
-        // geometry rather than an ordering.
-        float row = base.y / uVisible.y;
-        float mode7Shift = uBackdropShift * (1.0 - texture(uMode7Depth, vec2(row, 0.5)).r);
+        float displacement = LayerDisplacement(i, base, mode7Shift);
+        vec2 uv = vec2(clamp(base.x + displacement, 0.0, uVisible.x), base.y);
+        float priority = texture(uLayerCoverage, vec3(uv, float(i))).r;
 
-        for (int i = 0; i < LAYERS; i++)
+        if (priority > bestPriority)
         {
-            if (uLayerActive[i] < 0.5)
-                continue;
-
-            float displacement;
-            if (uObjectLayer == float(i))
-                displacement = uBackdropShift *
-                               (1.0 - texture(uObjectDepth, base).r);
-            else if (uLayerMode7[i] > 0.5)
-                displacement = mode7Shift;
-            else
-                displacement = uLayerShift[i];
-
-            vec2 uv = vec2(clamp(base.x + displacement, 0.0, uVisible.x), base.y);
-            float priority = texture(uLayerCoverage, vec3(uv, float(i))).r;
-
-            if (priority > bestPriority)
-            {
-                bestPriority = priority;
-                bestUV = uv;
-                bestLayer = float(i);
-            }
+            bestPriority = priority;
+            bestUV = uv;
+            bestLayer = float(i);
+            bestBlur = uLayerBlur[i];
         }
-
-        if (bestLayer < 0.0)
-        {
-            // Nothing covered this pixel, so it is backdrop.  Take it from the
-            // composite, displaced as far as anything goes.
-            vec2 uv = vec2(clamp(base.x + uBackdropShift, 0.0, uVisible.x), base.y);
-            fragColor = texture(uFrame, SharpUV(uv));
-        }
-        else
-        {
-            fragColor = SampleLayer(bestUV, bestLayer);
-        }
-
-        fragColor.rgb = ToLinear(pow(fragColor.rgb, vec3(uGamma)));
-        return;
     }
 
-    // No split available: displace the composite by the depth found at each
-    // pixel, resolved by backward search.  Duplicates rather than tears at
-    // layer boundaries.
+    if (bestLayer < 0.0)
+    {
+        // Nothing covered this pixel, so it is backdrop.  Take it from the
+        // composite, displaced as far as anything goes.
+        vec2 uv = vec2(clamp(base.x + uBackdropShift, 0.0, uVisible.x), base.y);
+        return SampleFrame(uv, uBackdropBlur);
+    }
+
+    return SampleLayerBlurred(bestUV, bestLayer, bestBlur).rgb;
+}
+
+// The upscaled layers have soft, anti-aliased edges, so instead of one layer
+// winning outright they are laid over each other front to back.  The order
+// still comes from the priorities, so it matches the console's.
+vec3 LayeredUpscaled(vec2 base)
+{
+    float mode7Shift = Mode7Shift(base);
+    vec4 colour[LAYERS];
+    float priority[LAYERS];
+
+    for (int i = 0; i < LAYERS; i++)
+    {
+        colour[i] = vec4(0.0);
+        priority[i] = 0.0;
+        if (uLayerActive[i] < 0.5)
+            continue;
+
+        float displacement = LayerDisplacement(i, base, mode7Shift);
+        vec2 uv = vec2(clamp(base.x + displacement, 0.0, uVisible.x), base.y);
+        colour[i] = SampleUpscaledBlurred(uv, float(i), uLayerBlur[i]);
+        if (colour[i].a < 1.0 / 255.0)
+            continue;
+
+        // The smoothed edge reaches a little past the texels the layer
+        // covers, where its priority reads zero; borrow a neighbour's.
+        float p = texture(uLayerCoverage, vec3(uv, float(i))).r;
+        if (p <= 0.0)
+        {
+            vec2 half_texel = 0.5 / uSourceSize;
+            p = max(max(texture(uLayerCoverage, vec3(uv + vec2( half_texel.x,  half_texel.y), float(i))).r,
+                        texture(uLayerCoverage, vec3(uv + vec2(-half_texel.x,  half_texel.y), float(i))).r),
+                    max(texture(uLayerCoverage, vec3(uv + vec2( half_texel.x, -half_texel.y), float(i))).r,
+                        texture(uLayerCoverage, vec3(uv + vec2(-half_texel.x, -half_texel.y), float(i))).r));
+        }
+        priority[i] = max(p, 1.0 / 255.0);
+    }
+
+    vec4 total = vec4(0.0);
+    for (int pass = 0; pass < LAYERS; pass++)
+    {
+        int front = -1;
+        float best = 0.0;
+        for (int i = 0; i < LAYERS; i++)
+            if (priority[i] > best)
+            {
+                best = priority[i];
+                front = i;
+            }
+
+        if (front < 0 || total.a > 0.996)
+            break;
+
+        for (int i = 0; i < LAYERS; i++)
+            if (i == front)
+            {
+                total += (1.0 - total.a) * colour[i];
+                priority[i] = 0.0;
+            }
+    }
+
+    vec2 uv = vec2(clamp(base.x + uBackdropShift, 0.0, uVisible.x), base.y);
+    vec3 backdrop = SampleFrame(uv, uBackdropBlur);
+    return total.rgb + (1.0 - total.a) * backdrop;
+}
+
+// No split available: displace the composite by the depth found at each
+// pixel, resolved by backward search.  Duplicates rather than tears at layer
+// boundaries.
+vec3 Warp(vec2 base)
+{
     vec2 uv = base;
 
     if (uShift != 0.0)
@@ -287,8 +452,219 @@ void main()
         }
     }
 
-    fragColor = texture(uFrame, SharpUV(uv));
-    fragColor.rgb = ToLinear(pow(fragColor.rgb, vec3(uGamma)));
+    if (uUpscaled)
+        return SampleUpscaled(uv, float(LAYERS)).rgb;
+    return texture(uFrame, SharpUV(uv)).rgb;
+}
+
+// Scanlines and an aperture grille, laid on the glass rather than the picture:
+// they follow the screen, not the layers moving behind it.  Both fade out
+// where their lines would come out finer than the display can show, which is
+// what would otherwise shimmer.
+vec3 ScreenEffect(vec3 colour, vec2 base)
+{
+    if (uScreenEffect < 0.5)
+        return colour;
+
+    vec2 grid = base / uVisible * uScanGrid;
+
+    // A beam that is narrow in the dark and spreads in the bright, the way a
+    // real one does, so highlights keep their weight.
+    float bright = max(max(colour.r, colour.g), colour.b);
+    float offset = fract(grid.y) - 0.5;
+    float sigma = mix(0.20, 0.34, bright);
+    float beam = exp(-offset * offset / (2.0 * sigma * sigma));
+    float visible = clamp(1.0 / gGridScale.y / 3.0 - 0.5, 0.0, 1.0);
+    colour *= mix(1.0, beam * 1.30, 0.75 * visible);
+
+    if (uScreenEffect > 1.5)
+    {
+        // Three phosphor stripes to each source pixel.
+        float stripe = fract(grid.x) * 3.0;
+        vec3 mask = vec3(stripe < 1.0 ? 1.0 : 0.8,
+                         stripe >= 1.0 && stripe < 2.0 ? 1.0 : 0.8,
+                         stripe >= 2.0 ? 1.0 : 0.8);
+        float fine = clamp(1.0 / (gGridScale.x * 3.0) / 1.5 - 0.5, 0.0, 1.0);
+        colour *= mix(vec3(1.0), mask * 1.15, fine);
+    }
+
+    return clamp(colour, 0.0, 1.0);
+}
+
+void main()
+{
+    vec2 base = vec2(vUV.x, 1.0 - vUV.y) * uVisible;
+    gTexelScale = max(fwidth(base * uSourceSize), vec2(1e-4));
+    gGridScale = max(fwidth(base / uVisible * uScanGrid), vec2(1e-4));
+
+    vec3 colour;
+    if (uLayered)
+        colour = uUpscaled ? LayeredUpscaled(base) : Layered(base);
+    else
+        colour = Warp(base);
+
+    colour = ScreenEffect(colour, base);
+    fragColor = vec4(ToLinear(pow(colour, vec3(uGamma))), 1.0);
+}
+)";
+
+// Pixel-art upscale, after Hyllian's xBR level 2: each output pixel finds the
+// source texel it falls in and, near a corner of it, decides from the 5x5
+// neighbourhood whether an edge runs through there at 45, 30 or 60 degrees.
+// If one does, the corner is blended towards the neighbour across the edge.
+//
+// It runs on one layer at a time, so transparency is just another colour
+// here: a sprite's outline is smoothed against nothing at all, and comes out
+// as an anti-aliased edge in the alpha rather than a blend with whatever
+// happens to be behind it.  Colour is premultiplied throughout.
+const char *kUpscaleShader = R"(#version 300 es
+precision highp float;
+precision highp int;
+precision mediump sampler2DArray;
+
+out vec4 fragColor;
+
+uniform sampler2D uFrame;
+uniform sampler2DArray uLayerColour;
+uniform sampler2DArray uLayerCoverage;
+uniform int uSlice;          // layer, or -1 for the composite
+uniform ivec2 uFrameSize;    // source texels in use
+uniform float uFactor;       // output texels per source texel
+
+vec4 Fetch(ivec2 p)
+{
+    p = clamp(p, ivec2(0), uFrameSize - 1);
+    if (uSlice < 0)
+        return vec4(texelFetch(uFrame, p, 0).rgb, 1.0);
+    if (texelFetch(uLayerCoverage, ivec3(p, uSlice), 0).r <= 0.0)
+        return vec4(0.0);
+    return vec4(texelFetch(uLayerColour, ivec3(p, uSlice), 0).rgb, 1.0);
+}
+
+// Difference between two texels as the eye weighs it: brightness counts most,
+// then hue, and a texel against transparency counts as fully different.
+float Diff(vec4 a, vec4 b)
+{
+    const mat3 yuv = mat3(0.299, -0.169,  0.500,
+                          0.587, -0.331, -0.419,
+                          0.114,  0.500, -0.081);
+    vec3 d = abs(yuv * (a.rgb - b.rgb));
+    return d.x * 1.0 + d.y * 0.5 + d.z * 0.5 + abs(a.a - b.a) * 2.0;
+}
+
+bool Same(vec4 a, vec4 b) { return Diff(a, b) < 0.06; }
+
+ivec2 Rotate(ivec2 o, int k)
+{
+    for (int i = 0; i < 4; i++)
+        if (i < k)
+            o = ivec2(o.y, -o.x);
+    return o;
+}
+
+vec2 RotateBack(vec2 q, int k)
+{
+    // Inverse of Rotate, about the texel centre.
+    vec2 c = q - 0.5;
+    for (int i = 0; i < 4; i++)
+        if (i < k)
+            c = vec2(-c.y, c.x);
+    return c + 0.5;
+}
+
+// The 5x5 neighbourhood, read once (the corners are never used).
+vec4 gNear[25];
+
+vec4 Near(ivec2 offset, int k)
+{
+    ivec2 o = Rotate(offset, k);
+    return gNear[(o.y + 2) * 5 + (o.x + 2)];
+}
+
+void main()
+{
+    vec2 position = gl_FragCoord.xy / uFactor;
+    ivec2 centre = ivec2(floor(position));
+    vec2 fp = fract(position);
+
+    vec4 E = Fetch(centre);
+
+    // Inside a flat area there is no edge to follow, which is most of the
+    // picture: those texels are done after five reads instead of twenty-one.
+    if (Same(E, Fetch(centre + ivec2(1, 0))) && Same(E, Fetch(centre + ivec2(-1, 0))) &&
+        Same(E, Fetch(centre + ivec2(0, 1))) && Same(E, Fetch(centre + ivec2(0, -1))))
+    {
+        fragColor = E;
+        return;
+    }
+
+    for (int y = -2; y <= 2; y++)
+        for (int x = -2; x <= 2; x++)
+            gNear[(y + 2) * 5 + (x + 2)] =
+                (abs(x) == 2 && abs(y) == 2) ? vec4(0.0) : Fetch(centre + ivec2(x, y));
+
+    vec4 result[4];
+    float amount[4];
+
+    for (int k = 0; k < 4; k++)
+    {
+        // Name the neighbours as if this corner were the bottom-right one.
+        vec4 F  = Near(ivec2( 1,  0), k);
+        vec4 H  = Near(ivec2( 0,  1), k);
+        vec4 I  = Near(ivec2( 1,  1), k);
+        vec4 B  = Near(ivec2( 0, -1), k);
+        vec4 D  = Near(ivec2(-1,  0), k);
+        vec4 C  = Near(ivec2( 1, -1), k);
+        vec4 G  = Near(ivec2(-1,  1), k);
+        vec4 F4 = Near(ivec2( 2,  0), k);
+        vec4 I4 = Near(ivec2( 2,  1), k);
+        vec4 H5 = Near(ivec2( 0,  2), k);
+        vec4 I5 = Near(ivec2( 1,  2), k);
+
+        vec2 q = RotateBack(fp, k);
+
+        result[k] = E;
+        amount[k] = 0.0;
+
+        bool level0 = !Same(E, F) && !Same(E, H);
+        if (!level0)
+            continue;
+
+        bool level1 = (!Same(F, B) && !Same(F, C)) || (!Same(H, D) && !Same(H, G)) ||
+                      (Same(E, I) && ((!Same(F, F4) && !Same(F, I4)) ||
+                                      (!Same(H, H5) && !Same(H, I5)))) ||
+                      Same(E, G) || Same(E, C);
+
+        // Which way the edge runs: across E-I, or across F-H.
+        float across = Diff(E, C) + Diff(E, G) + Diff(I, H5) + Diff(I, F4) + 4.0 * Diff(H, F);
+        float along  = Diff(H, D) + Diff(H, I5) + Diff(F, I4) + Diff(F, B) + 4.0 * Diff(E, I);
+
+        bool edgeInner = across <= along;
+        bool edge = across < along && level1;
+        bool edgeShallow = edge && 2.0 * Diff(F, G) <= Diff(H, C) && !Same(E, G) && !Same(D, G);
+        bool edgeSteep   = edge && Diff(F, G) >= 2.0 * Diff(H, C) && !Same(E, C) && !Same(B, C);
+
+        // How far into the blend this point is, for each line the edge
+        // might follow.  The width of the ramp is what anti-aliases it.
+        const float delta = 0.3;
+        float a45   = clamp((q.x + q.y       + delta - 1.5 ) / (2.0 * delta), 0.0, 1.0);
+        float a45i  = clamp((q.x + q.y       + delta - 1.75) / (2.0 * delta), 0.0, 1.0);
+        float a30   = clamp((q.y + 0.5 * q.x + delta - 1.0 ) / (2.0 * delta), 0.0, 1.0);
+        float a60   = clamp((q.y + 2.0 * q.x + delta - 2.0 ) / (2.0 * delta), 0.0, 1.0);
+
+        float blend = max(max(edge ? a45 : 0.0, edgeInner ? a45i : 0.0),
+                          max(edgeShallow ? a30 : 0.0, edgeSteep ? a60 : 0.0));
+
+        vec4 towards = Diff(E, F) <= Diff(E, H) ? F : H;
+        result[k] = mix(E, towards, blend);
+        amount[k] = blend;
+    }
+
+    // Opposite corners never overlap, so each pair folds into one result;
+    // of the two, the one that moved furthest from E is the edge.
+    vec4 first  = amount[0] >= amount[2] ? result[0] : result[2];
+    vec4 second = amount[1] >= amount[3] ? result[1] : result[3];
+    fragColor = Diff(E, first) >= Diff(E, second) ? first : second;
 }
 )";
 
@@ -402,6 +778,64 @@ void DumpBoundFramebuffer(int width, int height, const std::string &path)
 
 	fclose(file);
 	LOGI("dumped eye image to %s", path.c_str());
+}
+
+// Redraws the layers just uploaded at a whole multiple of their size with
+// the staircases smoothed.  Once per emulated frame, shared by both eyes.
+void RunUpscale(const emu::Frame &frame)
+{
+	g_upscaled_valid = false;
+	if (!g_upscale_program)
+		return;
+
+	// Three times is enough for the edges to read as smooth once the
+	// picture is magnified onto the virtual screen, and costs about half of
+	// four times.  Hi-res and interlaced pictures only get double.
+	const bool small = frame.width <= 320 && frame.height <= 240;
+	const int factor = small ? 3 : 2;
+	if (frame.width * factor > kUpscaledWidth || frame.height * factor > kUpscaledHeight)
+		return;
+
+	glUseProgram(g_upscale_program);
+	glBindVertexArray(g_vao);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_BLEND);
+	glDisable(GL_SCISSOR_TEST);
+	glDisable(GL_CULL_FACE);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, g_frame_texture);
+	glActiveTexture(GL_TEXTURE3);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_layer_colour);
+	glActiveTexture(GL_TEXTURE4);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_layer_coverage);
+
+	glUniform1i(glGetUniformLocation(g_upscale_program, "uFrame"), 0);
+	glUniform1i(glGetUniformLocation(g_upscale_program, "uLayerColour"), 3);
+	glUniform1i(glGetUniformLocation(g_upscale_program, "uLayerCoverage"), 4);
+	glUniform2i(glGetUniformLocation(g_upscale_program, "uFrameSize"), frame.width, frame.height);
+	glUniform1f(glGetUniformLocation(g_upscale_program, "uFactor"), static_cast<float>(factor));
+	const GLint slice_location = glGetUniformLocation(g_upscale_program, "uSlice");
+
+	glViewport(0, 0, frame.width * factor, frame.height * factor);
+
+	// With the split on only the layers are drawn from; without it only the
+	// composite is.
+	for (int slice = 0; slice <= emu::kLayerCount; slice++)
+	{
+		const bool composite = slice == emu::kLayerCount;
+		if (g_layered ? composite || g_layer_priority[slice] == 0 : !composite)
+			continue;
+
+		glBindFramebuffer(GL_FRAMEBUFFER, g_upscale_fbo[slice]);
+		glUniform1i(slice_location, composite ? -1 : slice);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+	}
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glActiveTexture(GL_TEXTURE0);
+	g_upscale_factor = static_cast<float>(factor);
+	g_upscaled_valid = true;
 }
 
 GLuint FramebufferFor(GLuint color_texture)
@@ -541,6 +975,52 @@ bool Init()
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+	{
+		GLuint upscale_vs = CompileShader(GL_VERTEX_SHADER, kVertexShader);
+		GLuint upscale_fs = CompileShader(GL_FRAGMENT_SHADER, kUpscaleShader);
+		if (upscale_vs && upscale_fs)
+		{
+			g_upscale_program = glCreateProgram();
+			glAttachShader(g_upscale_program, upscale_vs);
+			glAttachShader(g_upscale_program, upscale_fs);
+			glLinkProgram(g_upscale_program);
+
+			GLint upscale_linked = GL_FALSE;
+			glGetProgramiv(g_upscale_program, GL_LINK_STATUS, &upscale_linked);
+			if (!upscale_linked)
+			{
+				// Not fatal: the option just does nothing.
+				LOGW("gl: upscale program did not link");
+				glDeleteProgram(g_upscale_program);
+				g_upscale_program = 0;
+			}
+		}
+		if (upscale_vs)
+			glDeleteShader(upscale_vs);
+		if (upscale_fs)
+			glDeleteShader(upscale_fs);
+	}
+
+	if (g_upscale_program)
+	{
+		glGenTextures(1, &g_upscaled);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, g_upscaled);
+		glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, kUpscaledWidth, kUpscaledHeight,
+		               emu::kLayerCount + 1);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+		glGenFramebuffers(emu::kLayerCount + 1, g_upscale_fbo);
+		for (int slice = 0; slice <= emu::kLayerCount; slice++)
+		{
+			glBindFramebuffer(GL_FRAMEBUFFER, g_upscale_fbo[slice]);
+			glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, g_upscaled, 0, slice);
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	}
+
 	glGenVertexArrays(1, &g_vao);
 
 	LOGI("gl: renderer ready (%s)", glGetString(GL_VERSION));
@@ -571,6 +1051,11 @@ void Shutdown()
 		glDeleteTextures(1, &g_overlay_texture);
 	if (g_overlay_program)
 		glDeleteProgram(g_overlay_program);
+	if (g_upscale_program)
+		glDeleteProgram(g_upscale_program);
+	if (g_upscaled)
+		glDeleteTextures(1, &g_upscaled);
+	glDeleteFramebuffers(emu::kLayerCount + 1, g_upscale_fbo);
 	if (g_vao)
 		glDeleteVertexArrays(1, &g_vao);
 	if (g_program)
@@ -650,6 +1135,21 @@ void UploadFrame(const emu::Frame &frame)
 
 	g_visible_u = static_cast<float>(frame.width) / kTexWidth;
 	g_visible_v = static_cast<float>(frame.height) / kTexHeight;
+	g_frame_width = frame.width;
+	g_frame_height = frame.height;
+
+	if (g_upscale_enabled)
+		RunUpscale(frame);
+	else
+		g_upscaled_valid = false;
+}
+
+void SetEffects(int upscale, int screen_effect, int depth_blur)
+{
+	// The upscale takes effect from the next frame uploaded.
+	g_upscale_enabled = upscale != 0;
+	g_screen_effect = screen_effect;
+	g_depth_blur = depth_blur;
 }
 
 void SetFilter(int filter)
@@ -784,6 +1284,43 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 
 	glUniform1i(glGetUniformLocation(g_program, "uLayered"), g_layered ? 1 : 0);
 
+	glActiveTexture(GL_TEXTURE7);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_upscaled);
+	glUniform1i(glGetUniformLocation(g_program, "uUpscaledLayers"), 7);
+	glUniform1i(glGetUniformLocation(g_program, "uUpscaled"), g_upscaled_valid ? 1 : 0);
+	glUniform1f(glGetUniformLocation(g_program, "uUpscaleFactor"), g_upscale_factor);
+	glUniform2f(glGetUniformLocation(g_program, "uUpscaledSize"),
+	            static_cast<float>(kUpscaledWidth), static_cast<float>(kUpscaledHeight));
+
+	// The scanlines follow the console's own lines; an interlaced or hi-res
+	// picture has two texels to each of them.
+	glUniform1f(glGetUniformLocation(g_program, "uScreenEffect"),
+	            static_cast<float>(g_screen_effect));
+	glUniform2f(glGetUniformLocation(g_program, "uScanGrid"),
+	            static_cast<float>(g_frame_width > 400 ? g_frame_width / 2 : g_frame_width),
+	            static_cast<float>(g_frame_height > 300 ? g_frame_height / 2 : g_frame_height));
+
+	// Depth blur, in source texels for the backdrop.  Layers in between get
+	// proportionally less, and the front one -- usually the sprites, the
+	// thing being played -- none at all.  The Window (255) is the status bar
+	// on the glass and does not count as the front of the scene.
+	static const float kBlurRadius[] = {0.0f, 0.8f, 1.6f};
+	const float blur = kBlurRadius[g_depth_blur < 0 ? 0 : (g_depth_blur > 2 ? 2 : g_depth_blur)];
+	float front = 0.0f;
+	for (int layer = 0; layer < emu::kLayerCount; layer++)
+		if (g_layer_priority[layer] != 0 && g_layer_priority[layer] != 255)
+			front = std::max(front, g_ramp[g_layer_priority[layer]] / 255.0f);
+	float layer_blur[emu::kLayerCount] = {};
+	for (int layer = 0; layer < emu::kLayerCount; layer++)
+	{
+		const float depth = g_ramp[g_layer_priority[layer]] / 255.0f;
+		layer_blur[layer] = front > 0.0f && g_layer_priority[layer] != 255
+			? blur * std::max(0.0f, front - depth) / front
+			: 0.0f;
+	}
+	glUniform1fv(glGetUniformLocation(g_program, "uLayerBlur"), emu::kLayerCount, layer_blur);
+	glUniform1f(glGetUniformLocation(g_program, "uBackdropBlur"), blur);
+
 	if (g_layered)
 	{
 		// Each layer moves as a whole, by an amount set by where its dominant
@@ -817,6 +1354,8 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 	glActiveTexture(GL_TEXTURE3);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 	glActiveTexture(GL_TEXTURE4);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+	glActiveTexture(GL_TEXTURE7);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
 	if (g_eye_dumps_pending > 0)

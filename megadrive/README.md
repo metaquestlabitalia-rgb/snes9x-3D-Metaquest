@@ -33,6 +33,23 @@ pixel per pixel, anche in modalità shadow/highlight.
 Nel menu, **Depth mode** passa da `Layers` (strati separati) a `Warp`
 (immagine unica deformata in base alla priorità).
 
+## Filtri (Settings)
+
+Tutti spenti all'inizio, si accendono e spengono dal menu:
+
+- **Pixel art filter → xBR**: arrotonda le scalette della pixel art. Lavora su
+  ogni strato da solo, una volta per fotogramma del gioco (a 3x), così i
+  contorni dei personaggi diventano lisci contro il vuoto e non si portano
+  dietro pezzi dello sfondo quando gli strati si separano.
+- **Screen effect → Scanlines / CRT**: le righe del televisore, e con CRT anche
+  la griglia dei fosfori. Stanno sul vetro dello schermo, non sugli strati, e
+  si attenuano da sole quando sarebbero troppo fini per il visore.
+- **Depth blur → Light / Strong**: sfoca gli strati lontani più di quelli
+  vicini, come una messa a fuoco. Gli sprite (lo strato più avanti) e la
+  Window restano sempre nitidi.
+
+Gli stessi filtri ci sono anche in Snes9x 3D.
+
 I giochi Master System e Game Gear partono, ma restano piatti: usano un'altra
 modalità video che lo split non gestisce.
 

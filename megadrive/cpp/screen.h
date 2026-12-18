@@ -34,7 +34,20 @@ struct ScreenGeometry {
 	// Trim on the way to the display; 1.0 leaves the picture alone, higher
 	// darkens it.
 	float gamma = 1.0f;
+
+	// Pixel-art smoothing (xBR), done on each layer by itself: 0 off, 1 on.
+	int upscale = 0;
+
+	// What the glass looks like: 0 clean, 1 scanlines, 2 CRT (scanlines and
+	// an aperture grille).
+	int screen_effect = 0;
+
+	// Softens the far layers more than the near ones: 0 off, 1 light, 2 strong.
+	int depth_blur = 0;
 };
+
+constexpr int kScreenEffectCount = 3;
+constexpr int kDepthBlurCount = 3;
 
 constexpr float kMinGamma = 0.6f;
 constexpr float kMaxGamma = 1.8f;

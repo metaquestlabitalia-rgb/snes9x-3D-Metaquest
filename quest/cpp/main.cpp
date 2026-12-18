@@ -269,6 +269,14 @@ void LoadScreenConfig()
 			                                vr::kMinGamma, vr::kMaxGamma);
 		else if (key == "filter")
 			g_app.screen.filter = std::clamp(atoi(value.c_str()), 0, vr::kFilterCount - 1);
+		else if (key == "upscale")
+			g_app.screen.upscale = std::clamp(atoi(value.c_str()), 0, 1);
+		else if (key == "screenfx")
+			g_app.screen.screen_effect =
+				std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+		else if (key == "depthblur")
+			g_app.screen.depth_blur =
+				std::clamp(atoi(value.c_str()), 0, vr::kDepthBlurCount - 1);
 		else if (key == "roms" && !value.empty())
 			g_app.rom_dir = value;
 		else if (key == "bindings")
@@ -290,6 +298,9 @@ void SaveScreenConfig()
 	fprintf(file, "split=%d\n", g_app.screen.layer_split ? 1 : 0);
 	fprintf(file, "filter=%d\n", g_app.screen.filter);
 	fprintf(file, "gamma=%f\n", g_app.screen.gamma);
+	fprintf(file, "upscale=%d\n", g_app.screen.upscale);
+	fprintf(file, "screenfx=%d\n", g_app.screen.screen_effect);
+	fprintf(file, "depthblur=%d\n", g_app.screen.depth_blur);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
 	fclose(file);
@@ -1375,6 +1386,8 @@ void android_main(android_app *app)
 
 		renderer::SetFilter(g_app.screen.filter);
 		renderer::SetGamma(g_app.screen.gamma);
+		renderer::SetEffects(g_app.screen.upscale, g_app.screen.screen_effect,
+		                     g_app.screen.depth_blur);
 
 		// Re-picked when the cartridge changes, since PAL and NTSC want
 		// different display rates.

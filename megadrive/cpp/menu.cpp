@@ -46,7 +46,8 @@ constexpr uint16_t kTitle     = 0xFD20;
 enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
             kRecenter, kCloseItem, kItemCount };
 
-enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing, kGamma,
+enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
+                   kUpscale, kScreenEffect, kDepthBlur, kGamma,
                    kRomFolder, kStorage, kSettingsBack, kSettingCount };
 
 enum class Page { Options, Settings, Controls, Roms, Folders };
@@ -81,8 +82,15 @@ float g_last_stereo = -1.0f;
 float g_last_gamma = -1.0f;
 int g_last_split = -1;
 int g_last_filter = -1;
+int g_last_effects = -1;
 bool g_mode_held = false;
 bool g_mode_was_held = false;
+
+// The effect settings folded into one number, to notice when any changes.
+int EffectsKey(const vr::ScreenGeometry &screen)
+{
+	return screen.upscale + screen.screen_effect * 2 + screen.depth_blur * 8;
+}
 
 // --- text -------------------------------------------------------------------
 
@@ -320,6 +328,9 @@ const char *SettingLabel(int item)
 		case kStereo:       return "Stereo depth";
 		case kDepthMode:    return "Depth mode";
 		case kSmoothing:    return "Smoothing";
+		case kUpscale:      return "Pixel art filter";
+		case kScreenEffect: return "Screen effect";
+		case kDepthBlur:    return "Depth blur";
 		case kGamma:        return "Gamma";
 		case kRomFolder:    return "ROM folder...";
 		case kStorage:      return "Storage access";
@@ -344,6 +355,17 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 			static const char *kNames[] = {"Pixels", "Sharp", "Smooth", "Softer",
 			                               "Soft"};
 			return kNames[std::clamp(screen.filter, 0, vr::kFilterCount - 1)];
+		}
+		case kUpscale:   return screen.upscale ? std::string("xBR") : std::string("off");
+		case kScreenEffect:
+		{
+			static const char *kNames[] = {"off", "Scanlines", "CRT"};
+			return kNames[std::clamp(screen.screen_effect, 0, vr::kScreenEffectCount - 1)];
+		}
+		case kDepthBlur:
+		{
+			static const char *kNames[] = {"off", "Light", "Strong"};
+			return kNames[std::clamp(screen.depth_blur, 0, vr::kDepthBlurCount - 1)];
 		}
 		case kGamma:     return Format("%.2f", screen.gamma);
 		case kRomFolder: return g_rom_dir;
@@ -402,6 +424,25 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 					screen.filter =
 						std::clamp(screen.filter + (horizontal > 0.0f ? 1 : -1),
 						           0, vr::kFilterCount - 1);
+				break;
+
+			case kUpscale:
+				if (!g_mode_held)
+					screen.upscale = horizontal > 0.0f ? 1 : 0;
+				break;
+
+			case kScreenEffect:
+				if (!g_mode_held)
+					screen.screen_effect =
+						std::clamp(screen.screen_effect + (horizontal > 0.0f ? 1 : -1),
+						           0, vr::kScreenEffectCount - 1);
+				break;
+
+			case kDepthBlur:
+				if (!g_mode_held)
+					screen.depth_blur =
+						std::clamp(screen.depth_blur + (horizontal > 0.0f ? 1 : -1),
+						           0, vr::kDepthBlurCount - 1);
 				break;
 
 			default:
@@ -769,8 +810,10 @@ Action Update(vr::ScreenGeometry &screen, int vertical, float horizontal,
 
 	if (screen.radius != g_last_radius || screen.central_angle != g_last_angle ||
 	    screen.stereo != g_last_stereo || screen.gamma != g_last_gamma ||
-	    screen.layer_split != (g_last_split == 1) || screen.filter != g_last_filter)
+	    screen.layer_split != (g_last_split == 1) || screen.filter != g_last_filter ||
+	    EffectsKey(screen) != g_last_effects)
 	{
+		g_last_effects = EffectsKey(screen);
 		g_last_radius = screen.radius;
 		g_last_angle = screen.central_angle;
 		g_last_stereo = screen.stereo;

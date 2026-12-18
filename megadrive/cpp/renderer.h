@@ -32,6 +32,12 @@ void DrawOverlay(GLuint color_texture, int width, int height);
 // 0 pixels, 1 sharp, 2 soft.
 void SetFilter(int filter);
 
+// Optional effects, each off at zero:
+//   upscale       1: pixel-art smoothing (xBR), each layer on its own
+//   screen_effect 1: scanlines, 2: scanlines and aperture grille
+//   depth_blur    1: light, 2: strong; far layers softer than near ones
+void SetEffects(int upscale, int screen_effect, int depth_blur);
+
 // Trim applied before the picture is handed over; 1.0 leaves it alone, higher
 // darkens.
 void SetGamma(float gamma);
