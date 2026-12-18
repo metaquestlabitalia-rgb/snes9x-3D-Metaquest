@@ -1,0 +1,527 @@
+// The emulation side of Mega Drive 3D: Genesis Plus GX on its own thread,
+// handing finished frames, with each layer kept apart, to the renderer.
+
+#include "emu.h"
+#include "audio.h"
+#include "log.h"
+
+extern "C" {
+#include "shared.h"
+#include "vr_layers.h"
+}
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+std::string g_base_dir;
+
+std::string RomStem(const std::string &path)
+{
+	size_t slash = path.rfind('/');
+	std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+	size_t dot = name.rfind('.');
+	return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+} // namespace
+
+// Creates the app's data directories.
+void MakeDataDirs(const std::string &base)
+{
+	g_base_dir = base;
+	mkdir(base.c_str(), 0775);
+	for (const char *name : {"roms", "saves", "states", "system"})
+		mkdir((base + "/" + name).c_str(), 0775);
+}
+
+namespace emu {
+namespace {
+
+// Big enough for anything the core can put out with borders and double
+// resolution turned off: 320 wide (256 in H32), at most 240 lines.
+constexpr int kMaxW = 512;
+constexpr int kMaxH = 480;
+
+// The core's layers, in the order vr_layers.h numbers them, and the frontend
+// slot each one goes to.
+constexpr int kCoreToSlot[VR_LAYER_COUNT] = {
+	LAYER_PLANE_B, LAYER_PLANE_A, LAYER_WINDOW, LAYER_SPRITES
+};
+
+struct Buffer {
+	std::vector<uint16_t> pixels = std::vector<uint16_t>(kMaxW * kMaxH);
+	std::vector<uint8_t>  depth  = std::vector<uint8_t>(kMaxW * kMaxH);
+	std::vector<uint16_t> layer_pixels[kLayerCount];
+	std::vector<uint8_t>  layer_depth[kLayerCount];
+	uint8_t layer_priority[kLayerCount] = {};
+	bool layered = false;
+	int width = 0;
+	int height = 0;
+	uint64_t serial = 0;
+
+	Buffer()
+	{
+		for (int layer = 0; layer < kLayerCount; layer++)
+		{
+			layer_pixels[layer].resize(kMaxW * kMaxH);
+			layer_depth[layer].resize(kMaxW * kMaxH);
+		}
+	}
+};
+
+Buffer g_buffers[3];
+std::mutex g_frame_mutex;
+int g_write_index = 0;    // being filled by the emulation thread
+int g_ready_index = -1;   // latest finished frame
+int g_read_index = -1;    // handed out to the render thread
+
+std::thread g_thread;
+std::atomic<bool> g_running{false};
+std::atomic<bool> g_paused{false};
+std::atomic<uint64_t> g_serial{0};
+std::atomic<bool> g_layer_split{true};
+std::atomic<bool> g_has_game{false};
+std::atomic<uint32_t> g_pad{0};
+std::atomic<int> g_fps{60};
+
+std::atomic<int> g_save_request{-1};
+std::atomic<int> g_load_request{-1};
+std::mutex g_rom_mutex;
+std::string g_rom_request;
+std::mutex g_path_mutex;
+std::string g_rom_path;    // written on the emulation thread, read on both
+std::mutex g_message_mutex;
+std::string g_state_message;
+
+// The core's state is large enough that it should not live on a stack.
+std::vector<uint8_t> g_state_buffer(STATE_SIZE);
+
+constexpr uint32_t kPadBits[BTN_COUNT] = {
+	INPUT_UP, INPUT_DOWN, INPUT_LEFT, INPUT_RIGHT,
+	INPUT_A, INPUT_B, INPUT_C,
+	INPUT_X, INPUT_Y, INPUT_Z,
+	INPUT_START, INPUT_MODE
+};
+
+std::string RomPath()
+{
+	std::lock_guard<std::mutex> lock(g_path_mutex);
+	return g_rom_path;
+}
+
+std::string SlotPath(int slot)
+{
+	return g_base_dir + "/states/" + RomStem(RomPath()) + ".gp" + std::to_string(slot);
+}
+
+std::string SramPath()
+{
+	return g_base_dir + "/saves/" + RomStem(RomPath()) + ".srm";
+}
+
+void SetStateMessage(const std::string &message)
+{
+	std::lock_guard<std::mutex> lock(g_message_mutex);
+	g_state_message = message;
+	LOGI("%s", message.c_str());
+}
+
+// Battery saves.  The core keeps them in a fixed 64 KB area whatever the
+// cartridge actually has, so that is what gets written and read.
+void SaveSram()
+{
+	if (!g_has_game.load() || !sram.on)
+		return;
+
+	if (FILE *file = fopen(SramPath().c_str(), "wb"))
+	{
+		fwrite(sram.sram, 1, 0x10000, file);
+		fclose(file);
+	}
+}
+
+void LoadSram()
+{
+	if (!sram.on)
+		return;
+
+	if (FILE *file = fopen(SramPath().c_str(), "rb"))
+	{
+		if (fread(sram.sram, 1, 0x10000, file) == 0)
+			LOGW("core: empty battery save");
+		fclose(file);
+	}
+}
+
+bool LoadGame(const std::string &path)
+{
+	if (g_has_game.load())
+	{
+		SaveSram();
+		audio_shutdown();
+	}
+	g_has_game.store(false);
+
+	std::vector<char> name(path.begin(), path.end());
+	name.push_back('\0');
+	if (!load_rom(name.data()))
+	{
+		LOGE("core: cannot load %s", path.c_str());
+		return false;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(g_path_mutex);
+		g_rom_path = path;
+	}
+
+	audio_init(audio::kSampleRate, 0);
+	system_init();
+	LoadSram();
+	system_reset();
+
+	g_fps.store(vdp_pal ? 50 : 60);
+	g_has_game.store(true);
+
+	const char *title = rominfo.international[0] && rominfo.international[0] != ' '
+		? rominfo.international : rominfo.domestic;
+	LOGI("core: loaded %s (%s), system 0x%02x, %d Hz", path.c_str(), title,
+	     system_hw, g_fps.load());
+	return true;
+}
+
+// Runs on the emulation thread, between frames.
+void ServiceRomRequest()
+{
+	std::string path;
+	{
+		std::lock_guard<std::mutex> lock(g_rom_mutex);
+		path.swap(g_rom_request);
+	}
+
+	if (path.empty())
+		return;
+
+	const size_t slash = path.rfind('/');
+	const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+
+	SetStateMessage(LoadGame(path) ? "Loaded " + name : "Could not load " + name);
+}
+
+void ServiceStateRequests()
+{
+	int slot = g_save_request.exchange(-1);
+	if (slot >= 0 && g_has_game.load())
+	{
+		const int size = state_save(g_state_buffer.data());
+		bool ok = false;
+		if (size > 0)
+			if (FILE *file = fopen(SlotPath(slot).c_str(), "wb"))
+			{
+				ok = fwrite(g_state_buffer.data(), 1, size, file) == static_cast<size_t>(size);
+				fclose(file);
+			}
+
+		SetStateMessage(ok ? "Saved to slot " + std::to_string(slot)
+		                   : "Could not save slot " + std::to_string(slot));
+	}
+
+	slot = g_load_request.exchange(-1);
+	if (slot >= 0 && g_has_game.load())
+	{
+		FILE *file = fopen(SlotPath(slot).c_str(), "rb");
+		if (!file)
+		{
+			SetStateMessage("Slot " + std::to_string(slot) + " is empty");
+			return;
+		}
+
+		const size_t size = fread(g_state_buffer.data(), 1, g_state_buffer.size(), file);
+		fclose(file);
+
+		const bool ok = size > 0 && state_load(g_state_buffer.data()) > 0;
+		SetStateMessage(ok ? "Loaded slot " + std::to_string(slot)
+		                   : "Could not load slot " + std::to_string(slot));
+	}
+}
+
+// Points the core at the buffer this frame is going into.
+void PrepareFrame(Buffer &buf)
+{
+	bitmap.data = reinterpret_cast<uint8 *>(buf.pixels.data());
+	bitmap.pitch = kMaxW * sizeof(uint16_t);
+
+	vr_layers.enabled = 1;
+	vr_layers.pitch = kMaxW;
+	vr_layers.max_lines = kMaxH;
+	vr_layers.depth = buf.depth.data();
+	for (int layer = 0; layer < VR_LAYER_COUNT; layer++)
+	{
+		vr_layers.rgb[layer] = buf.layer_pixels[kCoreToSlot[layer]].data();
+		vr_layers.cover[layer] = buf.layer_depth[kCoreToSlot[layer]].data();
+	}
+	vr_layers.frame_ok = 1;
+	memset(vr_layers.used, 0, sizeof(vr_layers.used));
+}
+
+// Which priority each layer mostly sits at decides how far back it goes.
+uint8_t DominantCover(const uint8_t *cover, int width, int height)
+{
+	uint32_t histogram[256] = {};
+	for (int y = 0; y < height; y++)
+	{
+		const uint8_t *row = cover + y * kMaxW;
+		for (int x = 0; x < width; x++)
+			histogram[row[x]]++;
+	}
+
+	uint32_t best = 0;
+	uint8_t dominant = 0;
+	for (int value = 1; value < 256; value++)
+		if (histogram[value] > best)
+		{
+			best = histogram[value];
+			dominant = static_cast<uint8_t>(value);
+		}
+	return dominant;
+}
+
+void PublishFrame()
+{
+	Buffer &buf = g_buffers[g_write_index];
+
+	const int width = std::min(bitmap.viewport.w, kMaxW);
+	const int height = std::min(bitmap.viewport.h, kMaxH);
+
+	// Where the split could not be made (Master System games, which use a
+	// different video mode) the depth rows were cleared, so the picture
+	// simply stays flat.
+	buf.layered = g_layer_split.load() && vr_layers.frame_ok;
+
+	for (int layer = 0; layer < kLayerCount; layer++)
+		buf.layer_priority[layer] = 0;
+
+	if (buf.layered)
+		for (int core = 0; core < VR_LAYER_COUNT; core++)
+		{
+			const int slot = kCoreToSlot[core];
+			if (vr_layers.used[core] < 16)
+				continue;   // a few stray pixels are not worth a depth of their own
+
+			buf.layer_priority[slot] = DominantCover(buf.layer_depth[slot].data(), width, height);
+
+			// The Window is where games put their status bars and scores; it
+			// stays on the screen plane, in front of everything.
+			if (slot == LAYER_WINDOW && buf.layer_priority[slot] != 0)
+				buf.layer_priority[slot] = 255;
+		}
+
+	buf.width = width;
+	buf.height = height;
+	buf.serial = g_serial.fetch_add(1) + 1;
+
+	std::lock_guard<std::mutex> lock(g_frame_mutex);
+	g_ready_index = g_write_index;
+	for (int i = 0; i < 3; i++)
+		if (i != g_ready_index && i != g_read_index)
+		{
+			g_write_index = i;
+			break;
+		}
+}
+
+void RunFrame()
+{
+	PrepareFrame(g_buffers[g_write_index]);
+
+	if (system_hw == SYSTEM_MCD)
+		system_frame_scd(0);
+	else if ((system_hw & SYSTEM_PBC) == SYSTEM_MD)
+		system_frame_gen(0);
+	else
+		system_frame_sms(0);
+
+	PublishFrame();
+
+	static int16_t samples[4096 * 2];
+	const int frames = audio_update(samples);
+	if (frames > 0)
+		audio::Push(samples, std::min(frames, 4096) * 2);
+}
+
+void EmuThread()
+{
+	while (g_running.load(std::memory_order_relaxed))
+	{
+		if (g_paused.load(std::memory_order_relaxed))
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			continue;
+		}
+
+		ServiceRomRequest();
+		ServiceStateRequests();
+
+		if (!g_has_game.load(std::memory_order_relaxed))
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			continue;
+		}
+
+		// Blocks until the audio ring has room, which paces us to the game.
+		audio::WaitForRoom();
+		RunFrame();
+	}
+}
+
+} // namespace
+
+bool Start(const std::string &base_dir, const std::string &rom_path)
+{
+	MakeDataDirs(base_dir);
+
+	set_config_defaults();
+	config.overscan = 0;   // no borders: the screen is the picture
+	config.render = 0;     // no double-height interlace output
+	config.ntsc = 0;
+	config.lcd = 0;
+	config.gg_extra = 0;
+
+	// Boot ROMs and lock-on images are optional; nothing is loaded unless the
+	// player put them in the system folder.
+	system_bios = 0;
+
+	memset(&bitmap, 0, sizeof(bitmap));
+	bitmap.width = kMaxW;
+	bitmap.height = kMaxH;
+	bitmap.pitch = kMaxW * sizeof(uint16_t);
+	bitmap.data = reinterpret_cast<uint8 *>(g_buffers[0].pixels.data());
+	bitmap.viewport.changed = 3;
+
+	input.system[0] = SYSTEM_GAMEPAD;
+	input.system[1] = SYSTEM_GAMEPAD;
+
+	if (!rom_path.empty())
+		LoadGame(rom_path);
+	else
+		LOGW("core: started with no cartridge");
+
+	g_running.store(true);
+	g_thread = std::thread(EmuThread);
+	return true;
+}
+
+void Stop()
+{
+	if (!g_running.exchange(false))
+		return;
+
+	audio::WakeAll();
+	if (g_thread.joinable())
+		g_thread.join();
+
+	SaveSram();
+	audio_shutdown();
+}
+
+void SetPaused(bool paused)
+{
+	g_paused.store(paused);
+}
+
+bool AcquireFrame(Frame &out, uint64_t since)
+{
+	std::lock_guard<std::mutex> lock(g_frame_mutex);
+
+	if (g_ready_index < 0 || g_buffers[g_ready_index].serial <= since)
+		return false;
+
+	g_read_index = g_ready_index;
+	const Buffer &buf = g_buffers[g_read_index];
+
+	out = Frame();
+	out.pixels = buf.pixels.data();
+	out.depth = buf.depth.data();
+	out.width = buf.width;
+	out.height = buf.height;
+	out.pitch_pixels = kMaxW;
+	out.serial = buf.serial;
+	out.layered = buf.layered;
+
+	for (int layer = 0; layer < kLayerCount; layer++)
+	{
+		out.layer_pixels[layer] = buf.layer_pixels[layer].data();
+		out.layer_depth[layer] = buf.layer_depth[layer].data();
+		out.layer_priority[layer] = buf.layer_priority[layer];
+	}
+
+	return true;
+}
+
+int FramesPerSecond() { return g_fps.load(); }
+
+uint64_t DumpedSerial() { return 0; }
+
+void RequestLoadRom(const std::string &path)
+{
+	std::lock_guard<std::mutex> lock(g_rom_mutex);
+	g_rom_request = path;
+}
+
+void RequestSaveState(int slot) { g_save_request.store(slot); }
+void RequestLoadState(int slot) { g_load_request.store(slot); }
+
+bool StateExists(int slot)
+{
+	return g_has_game.load() && access(SlotPath(slot).c_str(), F_OK) == 0;
+}
+
+std::string LastStateMessage()
+{
+	std::lock_guard<std::mutex> lock(g_message_mutex);
+	return g_state_message;
+}
+
+void SetLayerSplit(bool enabled) { g_layer_split.store(enabled); }
+bool LayerSplitEnabled() { return g_layer_split.load(); }
+
+bool HasGame() { return g_has_game.load(); }
+
+void SetButton(Button button, bool pressed)
+{
+	if (button < 0 || button >= BTN_COUNT)
+		return;
+
+	if (pressed)
+		g_pad.fetch_or(kPadBits[button]);
+	else
+		g_pad.fetch_and(~kPadBits[button]);
+}
+
+uint32_t PadState() { return g_pad.load(); }
+
+} // namespace emu
+
+// Called by the core once per frame to read the controllers.
+extern "C" int vr_osd_input_update(void)
+{
+	input.pad[0] = static_cast<uint16>(emu::PadState());
+	return 1;
+}
+
+extern "C" char *vr_system_file(const char *name)
+{
+	static char path[512];
+	snprintf(path, sizeof(path), "%s/system/%s", g_base_dir.c_str(), name);
+	return path;
+}

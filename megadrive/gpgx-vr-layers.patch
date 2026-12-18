@@ -1,0 +1,334 @@
+diff --git a/core/vdp_render.c b/core/vdp_render.c
+index ae75fd9..9b83e71 100644
+--- a/core/vdp_render.c
++++ b/core/vdp_render.c
+@@ -581,6 +581,169 @@ static PIXEL_OUT_T pixel_lut_m4[0x40];
+ /* Background & Sprite line buffers */
+ static uint8 linebuf[2][0x200];
+ 
++#ifdef VR_LAYERS
++#include "vr_layers.h"
++
++vr_layers_t vr_layers;
++
++/* Copies of the layers taken just before the VDP merges them. */
++static uint8 vr_line_b[0x200];
++static uint8 vr_line_a[0x200];
++static uint8 vr_line_obj[0x200];
++static int vr_have_bg;
++static int vr_have_obj;
++static int vr_window_left;
++static int vr_window_right;
++
++/* Which table render_obj_m5_ste merges its sprites in with: its own one for
++   shadow/highlight, or the normal one when it is standing in for
++   render_obj_m5 so that the sprites arrive on a line of their own. */
++static int vr_obj_merge_lut = 4;
++
++/* Planes are in linebuf[0] (B) and linebuf[1] (A and Window) at this point.
++   `w`, `start` and `end` are the renderer's own: whether this line has a
++   Window, and which 16-pixel columns it covers. */
++#define VR_CAPTURE_BG(w, start, end) \
++  if (vr_layers.enabled) \
++  { \
++    memcpy(vr_line_b, &linebuf[0][0x20], bitmap.viewport.w); \
++    memcpy(vr_line_a, &linebuf[1][0x20], bitmap.viewport.w); \
++    vr_window_left  = (w) ? ((start) << 4) : 0; \
++    vr_window_right = (w) ? ((end) << 4) : 0; \
++    vr_have_bg = 1; \
++  }
++
++/* Sprites alone, in linebuf[1], before render_obj_m5_ste merges them. */
++#define VR_CAPTURE_OBJ() \
++  if (vr_layers.enabled) \
++  { \
++    memcpy(vr_line_obj, &linebuf[1][0x20], bitmap.viewport.w); \
++    vr_have_obj = 1; \
++  }
++
++static void vr_clear_row(int row, int offset, int width)
++{
++  int layer;
++
++  if (row < 0 || row >= vr_layers.max_lines || offset < 0 || width <= 0)
++    return;
++  if (offset + width > vr_layers.pitch)
++    width = vr_layers.pitch - offset;
++
++  for (layer = 0; layer < VR_LAYER_COUNT; layer++)
++    memset(vr_layers.cover[layer] + row * vr_layers.pitch + offset, 0, width);
++  memset(vr_layers.depth + row * vr_layers.pitch + offset, 0, width);
++}
++
++/* Turns the copies into the frontend's rows. */
++static void vr_finish_line(int line)
++{
++  int x;
++  int width = bitmap.viewport.w;
++  int row = line + bitmap.viewport.y;
++  int ste = reg[12] & 0x08;
++  int blank_left = (reg[0] & 0x20) ? 8 : 0;
++  uint16 *rgb_b, *rgb_a, *rgb_w, *rgb_s;
++  uint8 *cov_b, *cov_a, *cov_w, *cov_s, *depth;
++
++  if (!vr_layers.enabled || row < 0 || row >= vr_layers.max_lines)
++    return;
++
++  if (width > vr_layers.pitch)
++    width = vr_layers.pitch;
++
++  if (!vr_have_bg || !vr_have_obj)
++  {
++    /* A mode the split does not handle, such as Master System Mode 4. */
++    vr_layers.frame_ok = 0;
++    vr_clear_row(row, 0, width);
++    vr_have_bg = vr_have_obj = 0;
++    return;
++  }
++
++  rgb_b = vr_layers.rgb[VR_LAYER_B] + row * vr_layers.pitch;
++  rgb_a = vr_layers.rgb[VR_LAYER_A] + row * vr_layers.pitch;
++  rgb_w = vr_layers.rgb[VR_LAYER_WINDOW] + row * vr_layers.pitch;
++  rgb_s = vr_layers.rgb[VR_LAYER_SPRITES] + row * vr_layers.pitch;
++  cov_b = vr_layers.cover[VR_LAYER_B] + row * vr_layers.pitch;
++  cov_a = vr_layers.cover[VR_LAYER_A] + row * vr_layers.pitch;
++  cov_w = vr_layers.cover[VR_LAYER_WINDOW] + row * vr_layers.pitch;
++  cov_s = vr_layers.cover[VR_LAYER_SPRITES] + row * vr_layers.pitch;
++  depth = vr_layers.depth + row * vr_layers.pitch;
++
++  for (x = 0; x < width; x++)
++  {
++    uint8 b = vr_line_b[x];
++    uint8 a = vr_line_a[x];
++    uint8 s = vr_line_obj[x];
++    uint8 cb = 0, ca = 0, cs = 0;
++    int window = (x >= vr_window_left) && (x < vr_window_right);
++
++    if (x < blank_left)
++    {
++      cov_b[x] = cov_a[x] = cov_w[x] = cov_s[x] = depth[x] = 0;
++      continue;
++    }
++
++    /* The 0x40 entries of pixel[] are normal intensity in both modes. */
++    if (b & 0x0F)
++    {
++      cb = (b & 0x40) ? VR_COVER_B_HIGH : VR_COVER_B_LOW;
++      rgb_b[x] = pixel[0x40 | (b & 0x3F)];
++      vr_layers.used[VR_LAYER_B]++;
++    }
++
++    if (a & 0x0F)
++    {
++      ca = (a & 0x40) ? VR_COVER_A_HIGH : VR_COVER_A_LOW;
++      if (window)
++      {
++        rgb_w[x] = pixel[0x40 | (a & 0x3F)];
++        vr_layers.used[VR_LAYER_WINDOW]++;
++      }
++      else
++      {
++        rgb_a[x] = pixel[0x40 | (a & 0x3F)];
++        vr_layers.used[VR_LAYER_A]++;
++      }
++    }
++
++    /* In shadow/highlight mode the last two colours of palette 3 are
++       operators that darken or lighten what is under them, not pixels. */
++    if ((s & 0x0F) && !(ste && ((s & 0x3E) == 0x3E)))
++    {
++      cs = (s & 0x40) ? VR_COVER_SPRITE_HIGH : VR_COVER_SPRITE_LOW;
++      rgb_s[x] = pixel[0x40 | (s & 0x3F)];
++      vr_layers.used[VR_LAYER_SPRITES]++;
++    }
++
++    cov_b[x] = cb;
++    cov_a[x] = window ? 0 : ca;
++    cov_w[x] = window ? ca : 0;
++    cov_s[x] = cs;
++
++    depth[x] = cb;
++    if (ca > depth[x]) depth[x] = ca;
++    if (cs > depth[x]) depth[x] = cs;
++
++    /* The layer that wins this pixel takes the composite's own colour, so
++       shadow and highlight survive the split wherever they are seen. */
++    if (depth[x])
++    {
++      uint16 shown = pixel[linebuf[0][0x20 + x]];
++      if (depth[x] == cs)
++        rgb_s[x] = shown;
++      else if (depth[x] == ca)
++        (window ? rgb_w : rgb_a)[x] = shown;
++      else
++        rgb_b[x] = shown;
++    }
++  }
++
++  vr_have_bg = vr_have_obj = 0;
++}
++#endif /* VR_LAYERS */
++
+ /* Sprite limit flag */
+ static uint8 spr_ovr;
+ 
+@@ -1676,6 +1839,9 @@ void render_bg_m5(int line)
+   }
+ 
+   /* Merge background layers */
++#ifdef VR_LAYERS
++  VR_CAPTURE_BG(w, start, end)
++#endif
+   merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+ }
+ 
+@@ -1866,6 +2032,9 @@ void render_bg_m5_vs(int line)
+   }
+ 
+   /* Merge background layers */
++#ifdef VR_LAYERS
++  VR_CAPTURE_BG(w, start, end)
++#endif
+   merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+ }
+ 
+@@ -2155,6 +2324,9 @@ void render_bg_m5_vs_enhanced(int line)
+   }
+ 
+   /* Merge background layers */
++#ifdef VR_LAYERS
++  VR_CAPTURE_BG(w, start, end)
++#endif
+   merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+ }
+ 
+@@ -2310,6 +2482,9 @@ void render_bg_m5_im2(int line)
+   }
+ 
+   /* Merge background layers */
++#ifdef VR_LAYERS
++  VR_CAPTURE_BG(w, start, end)
++#endif
+   merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+ }
+ 
+@@ -2503,6 +2678,9 @@ void render_bg_m5_im2_vs(int line)
+   }
+ 
+   /* Merge background layers */
++#ifdef VR_LAYERS
++  VR_CAPTURE_BG(w, start, end)
++#endif
+   merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+ }
+ 
+@@ -4023,7 +4201,13 @@ void render_obj_m5_ste(int line)
+       spr_ovr = (pixelcount >= bitmap.viewport.w);
+ 
+       /* Merge background & sprite layers */
+-      merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[4], bitmap.viewport.w);
++      
++#ifdef VR_LAYERS
++  VR_CAPTURE_OBJ()
++  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[vr_obj_merge_lut], bitmap.viewport.w);
++#else
++  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[4], bitmap.viewport.w);
++#endif
+ 
+       /* Stop sprite rendering */
+       return;
+@@ -4037,7 +4221,13 @@ void render_obj_m5_ste(int line)
+   spr_ovr = 0;
+ 
+   /* Merge background & sprite layers */
++  
++#ifdef VR_LAYERS
++  VR_CAPTURE_OBJ()
++  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[vr_obj_merge_lut], bitmap.viewport.w);
++#else
+   merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[4], bitmap.viewport.w);
++#endif
+ }
+ 
+ void render_obj_m5_im2(int line)
+@@ -4250,7 +4440,13 @@ void render_obj_m5_im2_ste(int line)
+       spr_ovr = (pixelcount >= bitmap.viewport.w);
+ 
+       /* Merge background & sprite layers */
+-      merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[4], bitmap.viewport.w);
++      
++#ifdef VR_LAYERS
++  VR_CAPTURE_OBJ()
++  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[vr_obj_merge_lut], bitmap.viewport.w);
++#else
++  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[4], bitmap.viewport.w);
++#endif
+ 
+       /* Stop sprite rendering */
+       return;
+@@ -4264,7 +4460,13 @@ void render_obj_m5_im2_ste(int line)
+   spr_ovr = 0;
+ 
+   /* Merge background & sprite layers */
++  
++#ifdef VR_LAYERS
++  VR_CAPTURE_OBJ()
++  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[vr_obj_merge_lut], bitmap.viewport.w);
++#else
+   merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[4], bitmap.viewport.w);
++#endif
+ }
+ 
+ 
+@@ -4870,6 +5072,18 @@ void render_line(int line)
+     render_bg(line);
+ 
+     /* Render sprite layer */
++#ifdef VR_LAYERS
++    if (vr_layers.enabled && (render_obj == render_obj_m5))
++    {
++      /* Same sprites, drawn on a line of their own first and then merged
++         with the normal table: the picture is unchanged, and the sprites
++         can be kept apart. */
++      vr_obj_merge_lut = 1;
++      render_obj_m5_ste(line & 1);
++      vr_obj_merge_lut = 4;
++    }
++    else
++#endif
+     render_obj(line & 1);
+ 
+     /* Left-most column blanking */
+@@ -4881,6 +5095,10 @@ void render_line(int line)
+       }
+     }
+ 
++#ifdef VR_LAYERS
++    vr_finish_line(line);
++#endif
++
+     /* Parse sprites for next line */
+     if (line < (bitmap.viewport.h - 1))
+     {
+@@ -4909,6 +5127,10 @@ void render_line(int line)
+ 
+     /* Blanked line */
+     memset(&linebuf[0][0x20 - bitmap.viewport.x], 0x40, bitmap.viewport.w + 2*bitmap.viewport.x);
++#ifdef VR_LAYERS
++    if (vr_layers.enabled)
++      vr_clear_row(line + bitmap.viewport.y, 0, bitmap.viewport.w);
++#endif
+   }
+ 
+   /* Pixel color remapping */
+@@ -4918,6 +5140,10 @@ void render_line(int line)
+ void blank_line(int line, int offset, int width)
+ {
+   memset(&linebuf[0][0x20 + offset], 0x40, width);
++#ifdef VR_LAYERS
++  if (vr_layers.enabled)
++    vr_clear_row(line + bitmap.viewport.y, offset, width);
++#endif
+   remap_line(line);
+ }
+ 

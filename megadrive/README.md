@@ -1,0 +1,88 @@
+# Mega Drive 3D per Meta Quest
+
+Emulatore Mega Drive / Genesis per Meta Quest con la stessa idea di Snes9x 3D:
+il gioco sta su uno schermo curvo davanti a te, e i suoi livelli grafici sono
+messi a profondità diverse, così il fondale sta dietro, il livello di gioco in
+mezzo e i personaggi davanti.
+
+Usa il core [Genesis Plus GX](https://github.com/ekeeke/Genesis-Plus-GX) e il
+frontend VR di Snes9x 3D (schermo, menu, controller, gamepad).
+
+## Come funzionano gli strati
+
+Il chip video del Mega Drive (VDP) disegna ogni riga mettendo insieme quattro
+cose: il **Piano B** (di solito il fondale), il **Piano A** (di solito il
+livello), la **Window** (barre di stato e punteggi, quando il gioco la usa) e
+gli **sprite** (personaggi, nemici, oggetti). Ogni tile e ogni sprite ha anche
+un bit di priorità alta/bassa.
+
+`gpgx-vr-layers.patch` modifica il renderer di Genesis Plus GX per tenere una
+copia di ciascuno di questi pezzi prima che vengano fusi. Il frontend li riceve
+separati e li sposta in profondità ognuno per conto suo:
+
+- Piano B: il più lontano
+- Piano A: in mezzo
+- Sprite: davanti
+- Window: sul piano dello schermo, come un HUD
+
+Dentro ogni pixel l'ordine resta quello del Mega Drive vero (sprite alta
+priorità > A alta > B alta > sprite bassa > A bassa > B bassa > sfondo), quindi
+l'immagine composta è identica a quella dell'emulatore normale. È verificato
+pixel per pixel, anche in modalità shadow/highlight.
+
+Nel menu, **Depth mode** passa da `Layers` (strati separati) a `Warp`
+(immagine unica deformata in base alla priorità).
+
+I giochi Master System e Game Gear partono, ma restano piatti: usano un'altra
+modalità video che lo split non gestisce.
+
+## Comandi
+
+Gamepad (Xbox e simili), disposizione classica a 6 tasti:
+
+| Xbox | Mega Drive |
+|---|---|
+| X / A / B | A / B / C |
+| Y | Y |
+| LB o LT / RB o RT | X / Z |
+| Start / View | Start / Mode |
+| Croce, stick sinistro | Croce |
+| Tasto Xbox, click stick sinistro, View+Start | Menu opzioni |
+
+Controller Touch: X sinistro = A, A destro = B, B destro = C, Y sinistro = Y,
+grilletti = X e Z, grip sinistro = Mode, grip destro = Start, stick sinistro =
+croce, tasto menu sinistro = menu opzioni. Tutto si può cambiare da
+*Controls...*.
+
+## ROM
+
+Formati: `.md .bin .gen .smd .sms .gg .sg .zip`. Si mettono in
+`/sdcard/Android/data/com.megadrive3d.vr/files/roms/`, oppure si sceglie
+un'altra cartella dal menu (*Settings → ROM folder*, dopo aver dato l'accesso
+ai file).
+
+Salvataggi della batteria in `files/saves/`, stati in `files/states/`. BIOS e
+lock-on opzionali (`bios_MD.bin`, `sk.bin`, ...) in `files/system/`.
+
+## Compilare
+
+Su GitHub la compilazione parte da sola a ogni modifica di questa cartella
+(workflow *Mega Drive 3D APK*); l'APK è nell'artefatto `megadrive-3d`.
+
+In locale servono Android SDK con NDK, CMake e build-tools:
+
+    bash megadrive/build.sh build
+
+Lo script scarica Genesis Plus GX al commit fissato in `build.sh`, applica la
+patch e compila. L'app ha un pacchetto suo (`com.megadrive3d.vr`), quindi si
+installa accanto a Snes9x 3D.
+
+## Licenza
+
+Genesis Plus GX è © Charles MacDonald, Eke-Eke e altri, distribuito con una
+licenza **non commerciale**: questo programma e le sue versioni modificate non
+possono essere vendute né usate in attività commerciali, e chi le distribuisce
+deve includere il sorgente completo. Il testo integrale è nel `LICENSE.txt` di
+Genesis Plus GX. Le modifiche al core sono tutte in `gpgx-vr-layers.patch`; la
+colla in `cpp/gpgx/` viene dal port SDL di Genesis Plus GX. Il frontend viene
+da Snes9x 3D, a sua volta sotto la licenza non commerciale di Snes9x.

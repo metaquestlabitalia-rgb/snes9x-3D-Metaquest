@@ -1,0 +1,35 @@
+name: Mega Drive 3D APK
+
+on:
+  push:
+    paths:
+      - "megadrive/**"
+      - ".github/workflows/megadrive-apk.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build APK
+        run: |
+          set -o pipefail
+          bash megadrive/build.sh build 2>&1 | tee build.log
+
+      # Compiler errors as annotations, so they can be read without
+      # downloading the whole log.
+      - name: Report build errors
+        if: failure()
+        run: |
+          grep -E "error:|Error|FAILED|No such file" build.log | head -10 | while IFS= read -r line; do
+            echo "::error::${line//%/%25}"
+          done
+          tail -n 25 build.log | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}' | sed 's/^/::error title=last lines::/' ; echo
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: megadrive-3d
+          path: megadrive/build/megadrive3d.apk
