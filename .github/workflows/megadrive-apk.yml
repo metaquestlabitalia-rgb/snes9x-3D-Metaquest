@@ -7,11 +7,21 @@ on:
       - ".github/workflows/megadrive-apk.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # Always the same key, so a new APK installs over the old one and the
+      # app's folder (ROMs, saves, settings) survives the update.
+      - name: Use the fixed debug key
+        run: |
+          mkdir -p ~/.android
+          cp .github/signing/debug.keystore ~/.android/debug.keystore
 
       - name: Build APK
         run: |
@@ -33,3 +43,17 @@ jobs:
         with:
           name: megadrive-3d
           path: megadrive/build/megadrive3d.apk
+
+      # The latest APK as a plain file on the Releases page, so it can be
+      # downloaded with one tap and without signing in.
+      - name: Publish for direct download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp megadrive/build/megadrive3d.apk MegaDrive-3D.apk
+          gh release delete megadrive-3d-latest --yes --cleanup-tag || true
+          gh release create megadrive-3d-latest MegaDrive-3D.apk \
+            --title "Mega Drive 3D (ultima versione)" \
+            --notes "Compilato dal ramo ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}." \
+            --prerelease --target "$GITHUB_SHA"
