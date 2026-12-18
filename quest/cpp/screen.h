@@ -44,7 +44,19 @@ struct ScreenGeometry {
 
 	// Softens the far layers more than the near ones: 0 off, 1 light, 2 strong.
 	int depth_blur = 0;
+
+	// How far in from the sides the picture dissolves into its surroundings:
+	// 0 a hard edge, then progressively wider (see kEdgeFadeWidths).
+	int edge_fade = 0;
+
+	// The player's own room around the screen, seen through the headset's
+	// cameras, instead of the dark surround.
+	bool passthrough = false;
 };
+
+// Edge fade widths, as a fraction of the screen's width.
+constexpr float kEdgeFadeWidths[] = {0.0f, 0.03f, 0.06f, 0.10f, 0.15f, 0.22f};
+constexpr int kEdgeFadeCount = 6;
 
 constexpr int kScreenEffectCount = 3;
 constexpr int kDepthBlurCount = 3;

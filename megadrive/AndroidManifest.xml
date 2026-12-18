@@ -9,6 +9,9 @@
     <!-- Declared optional so the shell does not block launch with its
          "pick up your controllers" dialog; a gamepad works too. -->
     <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+
+    <!-- The room around the screen, when the player turns it on. -->
+    <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
     <uses-feature android:name="picovr.software.handtracking" android:required="false" />
 
     <!-- ROMs can live anywhere the player keeps them.  Scoped storage hides

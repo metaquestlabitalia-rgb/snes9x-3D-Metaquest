@@ -48,7 +48,16 @@ Tutti spenti all'inizio, si accendono e spengono dal menu:
   vicini, come una messa a fuoco. Gli sprite (lo strato più avanti) e la
   Window restano sempre nitidi.
 
-Gli stessi filtri ci sono anche in Snes9x 3D.
+- **Edge fade → 3% … 22%**: i bordi dello schermo si dissolvono dolcemente
+  in quello che c'è intorno, invece di finire netti. Il numero è quanto è larga
+  la sfumatura rispetto alla larghezza dello schermo. Con valori alti si
+  sfuma anche la parte alta, dove molti giochi tengono punteggio e vite.
+- **Room around → on**: intorno allo schermo vedi la tua stanza, attraverso le
+  telecamere del visore (passthrough del Quest). Va benissimo insieme a Edge
+  fade: il gioco si dissolve nella stanza. Su visori che non lo supportano la
+  voce dice *not available*.
+
+Gli stessi filtri e opzioni ci sono anche in Snes9x 3D.
 
 I giochi Master System e Game Gear partono, ma restano piatti: usano un'altra
 modalità video che lo split non gestisce.

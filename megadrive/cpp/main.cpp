@@ -160,6 +160,12 @@ struct App {
 	bool have_cylinder_layer = false;
 	bool have_refresh_rate = false;
 
+	// The room around the screen, through the headset's cameras.
+	bool have_passthrough = false;
+	XrPassthroughFB passthrough = XR_NULL_HANDLE;
+	XrPassthroughLayerFB passthrough_layer = XR_NULL_HANDLE;
+	bool passthrough_running = false;
+
 	std::vector<float> refresh_rates;
 	float display_rate = 0.0f;   // what the runtime is actually running at
 	float desired_rate = 0.0f;
@@ -276,6 +282,10 @@ void LoadScreenConfig()
 		else if (key == "screenfx")
 			g_app.screen.screen_effect =
 				std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+		else if (key == "edgefade")
+			g_app.screen.edge_fade = std::clamp(atoi(value.c_str()), 0, vr::kEdgeFadeCount - 1);
+		else if (key == "passthrough")
+			g_app.screen.passthrough = atoi(value.c_str()) != 0;
 		else if (key == "depthblur")
 			g_app.screen.depth_blur =
 				std::clamp(atoi(value.c_str()), 0, vr::kDepthBlurCount - 1);
@@ -303,6 +313,8 @@ void SaveScreenConfig()
 	fprintf(file, "upscale=%d\n", g_app.screen.upscale);
 	fprintf(file, "screenfx=%d\n", g_app.screen.screen_effect);
 	fprintf(file, "depthblur=%d\n", g_app.screen.depth_blur);
+	fprintf(file, "edgefade=%d\n", g_app.screen.edge_fade);
+	fprintf(file, "passthrough=%d\n", g_app.screen.passthrough ? 1 : 0);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
 	fclose(file);
@@ -476,6 +488,12 @@ bool InitInstance(android_app *app)
 		extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
 	else
 		LOGW("xr: cannot choose a display rate, judder will depend on the default");
+
+	g_app.have_passthrough = HasExtension(available, XR_FB_PASSTHROUGH_EXTENSION_NAME);
+	if (g_app.have_passthrough)
+		extensions.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
+	else
+		LOGW("xr: no passthrough on this runtime");
 
 	XrInstanceCreateInfoAndroidKHR android_info{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
 	android_info.applicationVM = app->activity->vm;
@@ -784,6 +802,89 @@ void QueryRefreshRates()
 	LOGI("xr: display rates available: %s", list.c_str());
 }
 
+// --- passthrough -------------------------------------------------------------
+
+template <typename T>
+T XrFunction(const char *name)
+{
+	PFN_xrVoidFunction function = nullptr;
+	xrGetInstanceProcAddr(g_app.instance, name, &function);
+	return reinterpret_cast<T>(function);
+}
+
+// Created paused, once, so that switching it on from the menu is immediate.
+void InitPassthrough()
+{
+	if (!g_app.have_passthrough)
+		return;
+
+	auto create = XrFunction<PFN_xrCreatePassthroughFB>("xrCreatePassthroughFB");
+	auto create_layer = XrFunction<PFN_xrCreatePassthroughLayerFB>("xrCreatePassthroughLayerFB");
+	if (!create || !create_layer)
+		return;
+
+	XrPassthroughCreateInfoFB info{XR_TYPE_PASSTHROUGH_CREATE_INFO_FB};
+	if (XR_FAILED(create(g_app.session, &info, &g_app.passthrough)))
+	{
+		LOGW("xr: passthrough could not be created");
+		g_app.passthrough = XR_NULL_HANDLE;
+		return;
+	}
+
+	XrPassthroughLayerCreateInfoFB layer_info{XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB};
+	layer_info.passthrough = g_app.passthrough;
+	layer_info.purpose = XR_PASSTHROUGH_LAYER_PURPOSE_RECONSTRUCTION_FB;
+	if (XR_FAILED(create_layer(g_app.session, &layer_info, &g_app.passthrough_layer)))
+	{
+		LOGW("xr: passthrough layer could not be created");
+		g_app.passthrough_layer = XR_NULL_HANDLE;
+		return;
+	}
+
+	LOGI("xr: passthrough ready");
+}
+
+void SetPassthrough(bool on)
+{
+	if (g_app.passthrough_layer == XR_NULL_HANDLE || on == g_app.passthrough_running)
+		return;
+
+	if (on)
+	{
+		auto start = XrFunction<PFN_xrPassthroughStartFB>("xrPassthroughStartFB");
+		auto resume = XrFunction<PFN_xrPassthroughLayerResumeFB>("xrPassthroughLayerResumeFB");
+		g_app.passthrough_running =
+			start && resume &&
+			XR_SUCCEEDED(start(g_app.passthrough)) &&
+			XR_SUCCEEDED(resume(g_app.passthrough_layer));
+		if (!g_app.passthrough_running)
+			LOGW("xr: passthrough would not start");
+	}
+	else
+	{
+		auto pause_layer = XrFunction<PFN_xrPassthroughLayerPauseFB>("xrPassthroughLayerPauseFB");
+		auto pause = XrFunction<PFN_xrPassthroughPauseFB>("xrPassthroughPauseFB");
+		if (pause_layer)
+			pause_layer(g_app.passthrough_layer);
+		if (pause)
+			pause(g_app.passthrough);
+		g_app.passthrough_running = false;
+	}
+}
+
+void DestroyPassthrough()
+{
+	if (g_app.passthrough_layer != XR_NULL_HANDLE)
+		if (auto destroy = XrFunction<PFN_xrDestroyPassthroughLayerFB>("xrDestroyPassthroughLayerFB"))
+			destroy(g_app.passthrough_layer);
+	if (g_app.passthrough != XR_NULL_HANDLE)
+		if (auto destroy = XrFunction<PFN_xrDestroyPassthroughFB>("xrDestroyPassthroughFB"))
+			destroy(g_app.passthrough);
+	g_app.passthrough_layer = XR_NULL_HANDLE;
+	g_app.passthrough = XR_NULL_HANDLE;
+	g_app.passthrough_running = false;
+}
+
 void PlaceScreen(XrTime time)
 {
 	constexpr XrSpaceLocationFlags kNeeded =
@@ -865,11 +966,17 @@ bool RenderBackdrop(XrTime predicted_time)
 
 		// A dim neutral surround: dark enough to let the screen carry the
 		// image, not so black that the room disappears entirely.
-		renderer::ClearSwapchainImage(g_app.backdrop_images[eye][index].image,
-		                              kBackdropSize, kBackdropSize,
-		                              renderer::SrgbToLinear(0.02f),
-		                              renderer::SrgbToLinear(0.02f),
-		                              renderer::SrgbToLinear(0.03f));
+		// With the room showing, the backdrop stays as the projection layer
+		// the compositor wants, but clear, so the cameras show through.
+		if (g_app.passthrough_running)
+			renderer::ClearSwapchainImage(g_app.backdrop_images[eye][index].image,
+			                              kBackdropSize, kBackdropSize, 0.0f, 0.0f, 0.0f, 0.0f);
+		else
+			renderer::ClearSwapchainImage(g_app.backdrop_images[eye][index].image,
+			                              kBackdropSize, kBackdropSize,
+			                              renderer::SrgbToLinear(0.02f),
+			                              renderer::SrgbToLinear(0.02f),
+			                              renderer::SrgbToLinear(0.03f));
 
 		xrReleaseSwapchainImage(g_app.backdrop_swapchain[eye], nullptr);
 
@@ -993,7 +1100,8 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
                  bool have_menu)
 {
 	XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-	projection.layerFlags = 0;
+	projection.layerFlags =
+		g_app.passthrough_running ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
 	projection.space = g_app.local_space;
 	projection.viewCount = 2;
 	projection.views = g_app.projection_views;
@@ -1005,8 +1113,23 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
 
 	const XrEyeVisibility visibility[2] = {XR_EYE_VISIBILITY_LEFT, XR_EYE_VISIBILITY_RIGHT};
 
-	const XrCompositionLayerBaseHeader *layers[4];
+	const XrCompositionLayerBaseHeader *layers[6];
 	uint32_t layer_count = 0;
+
+	// The room, behind everything.
+	XrCompositionLayerPassthroughFB room{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
+	if (g_app.passthrough_running)
+	{
+		room.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+		room.space = XR_NULL_HANDLE;
+		room.layerHandle = g_app.passthrough_layer;
+		layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader *>(&room);
+	}
+
+	// A faded edge is written as transparency, which only shows if the
+	// compositor is told to blend the screen over what is behind it.
+	const XrCompositionLayerFlags screen_flags =
+		g_app.screen.edge_fade > 0 ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
 
 	// Backdrop first, screen on top.
 	if (have_backdrop)
@@ -1021,7 +1144,7 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
 		sub_image.imageArrayIndex = 0;
 
 		cylinder[eye] = {XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
-		cylinder[eye].layerFlags = 0;
+		cylinder[eye].layerFlags = screen_flags;
 		cylinder[eye].space = g_app.local_space;
 		cylinder[eye].eyeVisibility = eyes_drawn == 2 ? visibility[eye] : XR_EYE_VISIBILITY_BOTH;
 		cylinder[eye].subImage = sub_image;
@@ -1032,7 +1155,7 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
 
 		// Same screen, flat, when the runtime has no cylinder layers.
 		quad[eye] = {XR_TYPE_COMPOSITION_LAYER_QUAD};
-		quad[eye].layerFlags = 0;
+		quad[eye].layerFlags = screen_flags;
 		quad[eye].space = g_app.local_space;
 		quad[eye].eyeVisibility = cylinder[eye].eyeVisibility;
 		quad[eye].subImage = sub_image;
@@ -1258,6 +1381,7 @@ void PumpAndroidEvents(bool blocking)
 	for (XrSwapchain eye : g_app.backdrop_swapchain)
 		if (eye != XR_NULL_HANDLE)
 			xrDestroySwapchain(eye);
+	DestroyPassthrough();
 	if (g_app.session != XR_NULL_HANDLE)
 		xrDestroySession(g_app.session);
 	if (g_app.instance != XR_NULL_HANDLE)
@@ -1307,6 +1431,8 @@ void android_main(android_app *app)
 	}
 
 	QueryRefreshRates();
+	InitPassthrough();
+	menu::SetPassthroughAvailable(g_app.passthrough_layer != XR_NULL_HANDLE);
 
 	if (!input::Init(g_app.instance, g_app.session))
 		LOGW("input: controllers unavailable, gamepad only");
@@ -1390,6 +1516,9 @@ void android_main(android_app *app)
 		renderer::SetGamma(g_app.screen.gamma);
 		renderer::SetEffects(g_app.screen.upscale, g_app.screen.screen_effect,
 		                     g_app.screen.depth_blur);
+		renderer::SetEdgeFade(vr::kEdgeFadeWidths[std::clamp(g_app.screen.edge_fade, 0,
+		                                                     vr::kEdgeFadeCount - 1)]);
+		SetPassthrough(g_app.screen.passthrough);
 
 		// Re-picked when the cartridge changes, since PAL and NTSC want
 		// different display rates.

@@ -38,6 +38,12 @@ void SetFilter(int filter);
 //   depth_blur    1: light, 2: strong; far layers softer than near ones
 void SetEffects(int upscale, int screen_effect, int depth_blur);
 
+// Dissolves the picture towards its sides over `width` (a fraction of the
+// screen's width; zero for a hard edge).  The faded part is written as
+// transparency, premultiplied, so the layer has to be submitted with alpha
+// blending for it to show whatever is behind the screen.
+void SetEdgeFade(float width);
+
 // Trim applied before the picture is handed over; 1.0 leaves it alone, higher
 // darkens.
 void SetGamma(float gamma);
@@ -47,6 +53,6 @@ float SrgbToLinear(float value);
 
 // Fills a swapchain image with a flat colour, for the backdrop layer.
 void ClearSwapchainImage(GLuint color_texture, int width, int height,
-                         float red, float green, float blue);
+                         float red, float green, float blue, float alpha = 1.0f);
 
 } // namespace renderer

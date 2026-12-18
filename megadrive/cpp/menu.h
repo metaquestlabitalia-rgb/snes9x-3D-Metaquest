@@ -41,6 +41,9 @@ const std::string &ChosenFolder();
 // Whether the app may read folders outside its own directory.
 void SetStorageAccess(bool granted);
 
+// Whether this headset can show the room around the screen.
+void SetPassthroughAvailable(bool available);
+
 // True when the pixels changed and the texture needs re-uploading.
 bool NeedsRedraw();
 void Draw(const vr::ScreenGeometry &screen, uint16_t *pixels, int width, int height);

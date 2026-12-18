@@ -47,7 +47,7 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
             kRecenter, kCloseItem, kItemCount };
 
 enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
-                   kUpscale, kScreenEffect, kDepthBlur, kGamma,
+                   kUpscale, kScreenEffect, kDepthBlur, kEdgeFade, kPassthrough, kGamma,
                    kRomFolder, kStorage, kSettingsBack, kSettingCount };
 
 enum class Page { Options, Settings, Controls, Roms, Folders };
@@ -83,13 +83,15 @@ float g_last_gamma = -1.0f;
 int g_last_split = -1;
 int g_last_filter = -1;
 int g_last_effects = -1;
+bool g_passthrough_available = false;
 bool g_mode_held = false;
 bool g_mode_was_held = false;
 
 // The effect settings folded into one number, to notice when any changes.
 int EffectsKey(const vr::ScreenGeometry &screen)
 {
-	return screen.upscale + screen.screen_effect * 2 + screen.depth_blur * 8;
+	return screen.upscale + screen.screen_effect * 2 + screen.depth_blur * 8 +
+	       screen.edge_fade * 32 + (screen.passthrough ? 256 : 0);
 }
 
 // --- text -------------------------------------------------------------------
@@ -331,6 +333,8 @@ const char *SettingLabel(int item)
 		case kUpscale:      return "Pixel art filter";
 		case kScreenEffect: return "Screen effect";
 		case kDepthBlur:    return "Depth blur";
+		case kEdgeFade:     return "Edge fade";
+		case kPassthrough:  return "Room around";
 		case kGamma:        return "Gamma";
 		case kRomFolder:    return "ROM folder...";
 		case kStorage:      return "Storage access";
@@ -367,6 +371,15 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 			static const char *kNames[] = {"off", "Light", "Strong"};
 			return kNames[std::clamp(screen.depth_blur, 0, vr::kDepthBlurCount - 1)];
 		}
+		case kEdgeFade:
+			return screen.edge_fade <= 0
+				? std::string("off")
+				: Format("%.0f%%", vr::kEdgeFadeWidths[std::clamp(screen.edge_fade, 0,
+				                                                  vr::kEdgeFadeCount - 1)] * 100.0f);
+		case kPassthrough:
+			if (!g_passthrough_available)
+				return std::string("not available");
+			return screen.passthrough ? std::string("on") : std::string("off");
 		case kGamma:     return Format("%.2f", screen.gamma);
 		case kRomFolder: return g_rom_dir;
 		case kStorage:   return g_storage_access ? std::string("granted")
@@ -438,6 +451,18 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 						           0, vr::kScreenEffectCount - 1);
 				break;
 
+			case kEdgeFade:
+				if (!g_mode_held)
+					screen.edge_fade =
+						std::clamp(screen.edge_fade + (horizontal > 0.0f ? 1 : -1),
+						           0, vr::kEdgeFadeCount - 1);
+				break;
+
+			case kPassthrough:
+				if (!g_mode_held && g_passthrough_available)
+					screen.passthrough = horizontal > 0.0f;
+				break;
+
 			case kDepthBlur:
 				if (!g_mode_held)
 					screen.depth_blur =
@@ -480,10 +505,14 @@ void DrawSettings(const vr::ScreenGeometry &screen, uint16_t *pixels,
 {
 	DrawHeader(pixels, width, height, "SETTINGS");
 
+	// Longer than the main page, so a size smaller to fit above the footer.
+	constexpr int kSettingRowHeight = 54;
+	constexpr int kSettingScale = 3;
+
 	for (int item = 0; item < kSettingCount; item++)
-		DrawRow(pixels, width, height, kOptionFirstRow + item * kOptionRowHeight,
+		DrawRow(pixels, width, height, kOptionFirstRow + item * kSettingRowHeight,
 		        item == g_setting_selected, SettingLabel(item),
-		        SettingValue(screen, item), kOptionScale);
+		        SettingValue(screen, item), kSettingScale);
 }
 
 // --- controls page ------------------------------------------------------------
@@ -784,6 +813,13 @@ void SetFolderList(std::string path, std::vector<std::string> subfolders)
 
 const std::string &CurrentFolder() { return g_folder; }
 const std::string &ChosenFolder() { return g_chosen_folder; }
+
+void SetPassthroughAvailable(bool available)
+{
+	if (available != g_passthrough_available)
+		g_dirty = true;
+	g_passthrough_available = available;
+}
 
 void SetStorageAccess(bool granted)
 {

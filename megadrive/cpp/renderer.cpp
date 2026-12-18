@@ -41,6 +41,7 @@ bool g_upscaled_valid = false;
 float g_upscale_factor = 1.0f;
 
 int g_screen_effect = 0;
+float g_edge_fade = 0.0f;
 int g_depth_blur = 0;
 int g_frame_width = 256;
 int g_frame_height = 224;
@@ -148,6 +149,10 @@ uniform float uBackdropBlur;
 
 // Screen effect: 0 none, 1 scanlines, 2 scanlines and aperture grille.
 uniform float uScreenEffect;
+
+// Width of the fade into the surroundings, as a fraction of the screen's
+// width, or zero for a hard edge.
+uniform float uEdgeFade;
 uniform vec2 uScanGrid;      // source columns and lines the effect follows
 
 
@@ -504,7 +509,19 @@ void main()
         colour = Warp(base);
 
     colour = ScreenEffect(colour, base);
-    fragColor = vec4(ToLinear(pow(colour, vec3(uGamma))), 1.0);
+
+    // The same physical width on every side: the screen is 4:3, so the fade
+    // is a third deeper, in picture units, at the top and bottom.
+    float alpha = 1.0;
+    if (uEdgeFade > 0.0)
+    {
+        vec2 p = base / uVisible;
+        vec2 edge = min(p, 1.0 - p);
+        alpha = smoothstep(0.0, uEdgeFade, edge.x) *
+                smoothstep(0.0, uEdgeFade * (4.0 / 3.0), edge.y);
+    }
+
+    fragColor = vec4(ToLinear(pow(colour, vec3(uGamma))) * alpha, alpha);
 }
 )";
 
@@ -1144,6 +1161,11 @@ void UploadFrame(const emu::Frame &frame)
 		g_upscaled_valid = false;
 }
 
+void SetEdgeFade(float width)
+{
+	g_edge_fade = width;
+}
+
 void SetEffects(int upscale, int screen_effect, int depth_blur)
 {
 	// The upscale takes effect from the next frame uploaded.
@@ -1218,12 +1240,12 @@ void RequestEyeDump(const std::string &path_prefix)
 }
 
 void ClearSwapchainImage(GLuint color_texture, int width, int height,
-                         float red, float green, float blue)
+                         float red, float green, float blue, float alpha)
 {
 	glBindFramebuffer(GL_FRAMEBUFFER, FramebufferFor(color_texture));
 	glViewport(0, 0, width, height);
 	glDisable(GL_SCISSOR_TEST);
-	glClearColor(red, green, blue, 1.0f);
+	glClearColor(red, green, blue, alpha);
 	glClear(GL_COLOR_BUFFER_BIT);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -1294,6 +1316,7 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 
 	// The scanlines follow the console's own lines; an interlaced or hi-res
 	// picture has two texels to each of them.
+	glUniform1f(glGetUniformLocation(g_program, "uEdgeFade"), g_edge_fade);
 	glUniform1f(glGetUniformLocation(g_program, "uScreenEffect"),
 	            static_cast<float>(g_screen_effect));
 	glUniform2f(glGetUniformLocation(g_program, "uScanGrid"),
