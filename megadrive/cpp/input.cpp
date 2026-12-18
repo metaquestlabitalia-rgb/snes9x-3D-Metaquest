@@ -286,15 +286,17 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 	sync.countActiveActionSets = 1;
 	sync.activeActionSets = &active;
 
-	if (XR_FAILED(xrSyncActions(session, &sync)))
-		return;
+	// A gamepad has to keep working even when the controller actions are
+	// not there at all, so a failure here only skips the Touch part.
+	const bool xr_ok = g_action_set != XR_NULL_HANDLE &&
+	                   XR_SUCCEEDED(xrSyncActions(session, &sync));
 
 	XrActionStateGetInfo get{XR_TYPE_ACTION_STATE_GET_INFO};
 
 	// The menu button toggles, whether the menu is open or not.
 	get.action = g_menu_action;
 	XrActionStateBoolean menu{XR_TYPE_ACTION_STATE_BOOLEAN};
-	if (XR_SUCCEEDED(xrGetActionStateBoolean(session, &get, &menu)) && menu.isActive)
+	if (xr_ok && XR_SUCCEEDED(xrGetActionStateBoolean(session, &get, &menu)) && menu.isActive)
 	{
 		const bool down = menu.currentState == XR_TRUE;
 		controls.menu_toggle = down && !g_menu_was_down;
@@ -319,6 +321,12 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 
 	for (int i = 0; i < kPhysicalCount; i++)
 	{
+		if (!xr_ok)
+		{
+			g_inputs[i].down = false;
+			continue;
+		}
+
 		get.action = g_inputs[i].handle;
 		XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
 		if (XR_FAILED(xrGetActionStateBoolean(session, &get, &state)) || !state.isActive)
@@ -349,7 +357,7 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 
 	get.action = g_dpad_action;
 	XrActionStateVector2f stick{XR_TYPE_ACTION_STATE_VECTOR2F};
-	const bool stick_ok =
+	const bool stick_ok = xr_ok &&
 		XR_SUCCEEDED(xrGetActionStateVector2f(session, &get, &stick)) && stick.isActive;
 
 	if (menu_open)
