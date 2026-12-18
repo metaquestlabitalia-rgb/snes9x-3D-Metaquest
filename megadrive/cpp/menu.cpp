@@ -49,7 +49,7 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
 enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
                    kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kDepthBlur, kEdgeFade,
                    kPassthrough, kGamma,
-                   kRomFolder, kStorage, kSettingsBack, kSettingCount };
+                   kRomFolder, kStorage, kResetDefaults, kSettingsBack, kSettingCount };
 
 enum class Page { Options, Settings, Controls, Roms, Folders };
 
@@ -342,6 +342,7 @@ const char *SettingLabel(int item)
 		case kGamma:        return "Gamma";
 		case kRomFolder:    return "ROM folder...";
 		case kStorage:      return "Storage access";
+		case kResetDefaults: return "Reset to defaults";
 		case kSettingsBack: return "< Back";
 		default:            return "";
 	}
@@ -511,6 +512,13 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 		case kStorage:
 			return Action::GrantStorage;
 
+		case kResetDefaults:
+			// Every picture setting back to how it ships.  The ROM folder and
+			// the controls are left alone: they are not about the picture.
+			screen = vr::ScreenGeometry();
+			g_dirty = true;
+			return Action::SettingsReset;
+
 		case kSettingsBack:
 			g_page = Page::Options;
 			break;
@@ -528,7 +536,7 @@ void DrawSettings(const vr::ScreenGeometry &screen, uint16_t *pixels,
 	DrawHeader(pixels, width, height, "SETTINGS");
 
 	// Longer than the main page, so a size smaller to fit above the footer.
-	constexpr int kSettingRowHeight = 50;
+	constexpr int kSettingRowHeight = 47;
 	constexpr int kSettingScale = 3;
 
 	for (int item = 0; item < kSettingCount; item++)

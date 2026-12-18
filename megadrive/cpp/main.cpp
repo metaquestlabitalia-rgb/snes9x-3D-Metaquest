@@ -1762,6 +1762,13 @@ void android_main(android_app *app)
 				SaveScreenConfig();
 				break;
 
+			case menu::Action::SettingsReset:
+				// The screen goes back in front of the player too.
+				PlaceScreen(frame_state.predictedDisplayTime);
+				g_app.menu_placed = false;
+				SaveScreenConfig();
+				break;
+
 			case menu::Action::GrantStorage:
 				RequestAllFilesAccess(app);
 				break;

@@ -10,7 +10,8 @@ namespace menu {
 
 // What the player asked the menu to do this frame, beyond editing a value.
 enum class Action { None, Recenter, SaveState, LoadState, LoadRom,
-                    OpenFolder, UseFolder, GrantStorage, BindingsChanged };
+                    OpenFolder, UseFolder, GrantStorage, BindingsChanged,
+                    SettingsReset };
 
 void Toggle();
 
