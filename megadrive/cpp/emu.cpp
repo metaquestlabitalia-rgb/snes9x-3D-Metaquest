@@ -163,6 +163,40 @@ void LoadSram()
 	}
 }
 
+// Mega Drive games often add up their own ROM at boot and compare the total
+// with the checksum in the header, showing a red screen if it does not match.
+// A translation or other hack changes the bytes without always updating that
+// number, so the header is corrected in memory to match what the game will
+// count.  The file is left alone.
+void FixChecksum()
+{
+	if (system_hw != SYSTEM_MD || cart.romsize <= 0x200)
+		return;
+
+	// Loaded byteswapped for speed, so a 16-bit read is the word as the
+	// 68000 sees it.
+	auto word = [](uint32_t address) {
+		return *reinterpret_cast<const uint16_t *>(cart.rom + address);
+	};
+
+	// The game counts from just past the header to the end address the
+	// header gives, not necessarily to the end of the file.
+	uint32_t end = (static_cast<uint32_t>(word(0x1A4)) << 16) | word(0x1A6);
+	if (end < 0x200 || end >= static_cast<uint32_t>(cart.romsize))
+		end = cart.romsize - 1;
+
+	uint16_t sum = 0;
+	for (uint32_t address = 0x200; address + 1 <= end; address += 2)
+		sum += word(address);
+
+	const uint16_t stored = word(0x18E);
+	if (stored == sum)
+		return;
+
+	*reinterpret_cast<uint16_t *>(cart.rom + 0x18E) = sum;
+	LOGI("core: header checksum %04x corrected to %04x", stored, sum);
+}
+
 bool LoadGame(const std::string &path)
 {
 	if (g_has_game.load())
@@ -184,6 +218,8 @@ bool LoadGame(const std::string &path)
 		std::lock_guard<std::mutex> lock(g_path_mutex);
 		g_rom_path = path;
 	}
+
+	FixChecksum();
 
 	audio_init(audio::kSampleRate, 0);
 	system_init();
