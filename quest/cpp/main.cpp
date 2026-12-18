@@ -181,6 +181,11 @@ struct App {
 	// The menu has a place of its own, beside the screen by default and
 	// moved independently of it.
 	XrPosef menu_pose{{0, 0, 0, 1}, {0, 0, 0}};
+
+	// A save or load asked for from the pad, waiting for the emulator's
+	// answer to show it.
+	bool notice_pending = false;
+	uint64_t message_serial = 0;
 	bool menu_placed = false;
 
 	// What each hand is holding while its grip is squeezed.
@@ -1192,7 +1197,8 @@ void DumpFrameComposite(const emu::Frame &frame, const std::string &path)
 
 bool RenderMenu()
 {
-	if (!menu::IsOpen())
+	const bool notice = !menu::IsOpen() && menu::NoticeVisible();
+	if (!menu::IsOpen() && !notice)
 		return false;
 
 	uint32_t index = 0;
@@ -1204,7 +1210,15 @@ bool RenderMenu()
 	if (XR_FAILED(xrWaitSwapchainImage(g_app.menu_swapchain, &wait)))
 		return false;
 
-	if (menu::NeedsRedraw())
+	if (notice)
+	{
+		if (menu::NoticeNeedsRedraw())
+		{
+			menu::DrawNotice(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
+			renderer::UploadOverlay(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
+		}
+	}
+	else if (menu::NeedsRedraw())
 	{
 		menu::Draw(g_app.screen, g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
 		renderer::UploadOverlay(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
@@ -1351,8 +1365,20 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
 		menu_layer.subImage.swapchain = g_app.menu_swapchain;
 		menu_layer.subImage.imageRect = {{0, 0}, {kMenuWidth, kMenuHeight}};
 		menu_layer.subImage.imageArrayIndex = 0;
-		menu_layer.pose = g_app.menu_pose;
-		menu_layer.size = {kMenuPanelWidth, kMenuPanelHeight};
+		if (menu::IsOpen())
+		{
+			menu_layer.pose = g_app.menu_pose;
+			menu_layer.size = {kMenuPanelWidth, kMenuPanelHeight};
+		}
+		else
+		{
+			// The notice: small, low, and in front of the screen.
+			menu_layer.pose = g_app.screen_pose;
+			menu_layer.pose.position =
+				Add(g_app.screen_pose.position,
+				    Rotate(g_app.screen_pose.orientation, {0.0f, -0.30f, -1.4f}));
+			menu_layer.size = {0.42f, 0.42f * kMenuHeight / static_cast<float>(kMenuWidth)};
+		}
 
 		layers[layer_count++] =
 			reinterpret_cast<const XrCompositionLayerBaseHeader *>(&menu_layer);
@@ -1654,6 +1680,25 @@ void android_main(android_app *app)
 		previous_time = frame_state.predictedDisplayTime;
 
 		input::Sync(g_app.session, menu::IsOpen(), delta_seconds, controls);
+
+		menu::TickNotice(delta_seconds);
+
+		if (controls.quick_save || controls.quick_load)
+		{
+			if (controls.quick_save)
+				emu::RequestSaveState(menu::SelectedSlot());
+			else
+				emu::RequestLoadState(menu::SelectedSlot());
+			g_app.notice_pending = true;
+		}
+
+		if (emu::StateMessageSerial() != g_app.message_serial)
+		{
+			g_app.message_serial = emu::StateMessageSerial();
+			if (g_app.notice_pending)
+				menu::ShowNotice(emu::LastStateMessage());
+			g_app.notice_pending = false;
+		}
 
 		if (controls.menu_toggle)
 		{

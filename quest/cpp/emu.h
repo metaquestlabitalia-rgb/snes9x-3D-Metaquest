@@ -85,6 +85,9 @@ bool StateExists(int slot);
 // A short line describing the last save, load or ROM change, for the menu.
 std::string LastStateMessage();
 
+// Goes up by one with every message, so the same text twice still counts.
+uint64_t StateMessageSerial();
+
 // Swaps the running cartridge.  Carried out on the emulation thread, like the
 // save states; the current game's battery save is written out first.
 void RequestLoadRom(const std::string &path);

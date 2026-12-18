@@ -37,6 +37,10 @@ struct Controls {
 	int menu_vertical = 0;        // edge-triggered with repeat: -1 up, +1 down
 	float menu_horizontal = 0.0f; // held, -1..1
 	bool menu_activate = false;   // edge-triggered
+
+	// Gamepad triggers, held for a moment: save or load the selected slot.
+	bool quick_save = false;      // edge-triggered
+	bool quick_load = false;      // edge-triggered
 };
 
 bool Init(XrInstance instance, XrSession session);

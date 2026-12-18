@@ -87,10 +87,15 @@ Gamepad (Xbox e simili), disposizione classica a 6 tasti:
 |---|---|
 | X / A / B | A / B / C |
 | Y | Y |
-| LB o LT / RB o RT | X / Z |
+| LB / RB | X / Z |
 | Start / View | Start / Mode |
 | Croce, stick sinistro | Croce |
-| Tasto Xbox, click stick sinistro, View+Start | Menu opzioni |
+| LT tenuto premuto | Salva nello slot scelto nel menu |
+| RT tenuto premuto | Carica dallo slot scelto nel menu |
+| Tasto Xbox, click stick destro, View+Start | Menu opzioni |
+
+Per salvare o caricare basta tenere premuto il grilletto per poco più di
+mezzo secondo; un avviso davanti allo schermo conferma com'è andata.
 
 Controller Touch: X sinistro = A, A destro = B, B destro = C, Y sinistro = Y,
 grilletti = X e Z, grip sinistro = Mode, grip destro = Start, stick sinistro =

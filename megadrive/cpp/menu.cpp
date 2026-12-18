@@ -829,6 +829,46 @@ void SetFolderList(std::string path, std::vector<std::string> subfolders)
 const std::string &CurrentFolder() { return g_folder; }
 const std::string &ChosenFolder() { return g_chosen_folder; }
 
+float g_notice_timer = 0.0f;
+std::string g_notice_text;
+bool g_notice_dirty = false;
+
+void ShowNotice(const std::string &text)
+{
+	g_notice_text = text;
+	g_notice_timer = 2.0f;
+	g_notice_dirty = true;
+}
+
+void TickNotice(float delta_seconds)
+{
+	if (g_notice_timer > 0.0f)
+		g_notice_timer -= delta_seconds;
+}
+
+bool NoticeVisible() { return g_notice_timer > 0.0f; }
+
+bool NoticeNeedsRedraw()
+{
+	const bool dirty = g_notice_dirty;
+	g_notice_dirty = false;
+	return dirty;
+}
+
+// Big text on a plain panel: it is seen at a glance, mid-game.  It shares the
+// menu's image, so the menu is redrawn the next time it opens.
+void DrawNotice(uint16_t *pixels, int width, int height)
+{
+	FillRect(pixels, width, height, 0, 0, width, height, kPanel);
+
+	constexpr int kScale = 7;
+	const std::string text = Elide(g_notice_text, width - 80, kScale);
+	const int x = (width - TextWidth(text, kScale)) / 2;
+	DrawText(pixels, width, height, x, height / 2 - 5 * kScale, text, kTitle, kScale);
+
+	g_dirty = true;
+}
+
 void SetPassthroughAvailable(bool available)
 {
 	if (available != g_passthrough_available)

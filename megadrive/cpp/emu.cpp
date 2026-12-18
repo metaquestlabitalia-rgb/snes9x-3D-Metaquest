@@ -129,10 +129,13 @@ std::string SramPath()
 	return g_base_dir + "/saves/" + RomStem(RomPath()) + ".srm";
 }
 
+std::atomic<uint64_t> g_message_serial{0};
+
 void SetStateMessage(const std::string &message)
 {
 	std::lock_guard<std::mutex> lock(g_message_mutex);
 	g_state_message = message;
+	g_message_serial.fetch_add(1);
 	LOGI("%s", message.c_str());
 }
 
@@ -521,6 +524,8 @@ bool StateExists(int slot)
 {
 	return g_has_game.load() && access(SlotPath(slot).c_str(), F_OK) == 0;
 }
+
+uint64_t StateMessageSerial() { return g_message_serial.load(); }
 
 std::string LastStateMessage()
 {

@@ -44,6 +44,14 @@ void SetStorageAccess(bool granted);
 // Whether this headset can show the room around the screen.
 void SetPassthroughAvailable(bool available);
 
+// A short notice shown in front of the screen while the menu is shut, for
+// saving and loading from the pad.
+void ShowNotice(const std::string &text);
+void TickNotice(float delta_seconds);
+bool NoticeVisible();
+bool NoticeNeedsRedraw();
+void DrawNotice(uint16_t *pixels, int width, int height);
+
 // True when the pixels changed and the texture needs re-uploading.
 bool NeedsRedraw();
 void Draw(const vr::ScreenGeometry &screen, uint16_t *pixels, int width, int height);

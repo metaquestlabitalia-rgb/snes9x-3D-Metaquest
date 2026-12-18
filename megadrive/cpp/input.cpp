@@ -73,8 +73,16 @@ bool g_pad_stick[4] = {};
 bool g_pad_trigger_l = false, g_pad_trigger_r = false;
 bool g_pad_l_key = false, g_pad_r_key = false;
 
+// Triggers, as an axis or, on some pads, also as a key.
+bool g_pad_trigger_key_l = false, g_pad_trigger_key_r = false;
+
+// How long each trigger has been held, and whether it has already acted.
+constexpr float kQuickHold = 0.6f;
+float g_save_held = 0.0f, g_load_held = 0.0f;
+bool g_save_done = false, g_load_done = false;
+
 // Opening the options menu from a gamepad: the guide/home button, a click of
-// the left stick, or View (Mode) and Start together.
+// the right stick, or View (Mode) and Start together.
 bool g_pad_menu_down = false;
 bool g_pad_menu_was_down = false;
 
@@ -86,9 +94,10 @@ void RefreshPadDirections()
 	g_pad_buttons[emu::BTN_RIGHT] = PadDir(1);
 	g_pad_buttons[emu::BTN_UP]    = PadDir(2);
 	g_pad_buttons[emu::BTN_DOWN]  = PadDir(3);
-	// Shoulders and triggers both give the six-button pad's X and Z.
-	g_pad_buttons[emu::BTN_X] = g_pad_l_key || g_pad_trigger_l;
-	g_pad_buttons[emu::BTN_Z] = g_pad_r_key || g_pad_trigger_r;
+	// The shoulders give the six-button pad's X and Z.  The triggers are
+	// kept for saving and loading.
+	g_pad_buttons[emu::BTN_X] = g_pad_l_key;
+	g_pad_buttons[emu::BTN_Z] = g_pad_r_key;
 }
 
 XrPath ToPath(XrInstance instance, const char *text)
@@ -454,6 +463,32 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 	g_activate_was_down = activate_down;
 	g_repeat_direction = 0;
 
+	// Save on the left trigger, load on the right, each only once held for a
+	// moment: a brush against one in the middle of a game does nothing, and
+	// loading by accident would throw away the progress since the save.
+	{
+		const bool save = g_pad_trigger_l || g_pad_trigger_key_l;
+		const bool load = g_pad_trigger_r || g_pad_trigger_key_r;
+
+		g_save_held = save ? g_save_held + delta_seconds : 0.0f;
+		if (!save)
+			g_save_done = false;
+		else if (!g_save_done && g_save_held >= kQuickHold)
+		{
+			controls.quick_save = true;
+			g_save_done = true;
+		}
+
+		g_load_held = load ? g_load_held + delta_seconds : 0.0f;
+		if (!load)
+			g_load_done = false;
+		else if (!g_load_done && g_load_held >= kQuickHold)
+		{
+			controls.quick_load = true;
+			g_load_done = true;
+		}
+	}
+
 	// Left thumbstick drives the d-pad, and so does a gamepad.  The gamepad
 	// must work with the Touch controllers asleep, when the stick action is
 	// not active at all.
@@ -473,12 +508,13 @@ bool HandleAndroidKey(int32_t keycode, bool pressed)
 		case AKEYCODE_DPAD_RIGHT:  g_pad_dpad_keys[1] = pressed; RefreshPadDirections(); return true;
 		case AKEYCODE_DPAD_UP:     g_pad_dpad_keys[2] = pressed; RefreshPadDirections(); return true;
 		case AKEYCODE_DPAD_DOWN:   g_pad_dpad_keys[3] = pressed; RefreshPadDirections(); return true;
-		case AKEYCODE_BUTTON_L1:
-		case AKEYCODE_BUTTON_L2:   g_pad_l_key = pressed; RefreshPadDirections(); return true;
-		case AKEYCODE_BUTTON_R1:
-		case AKEYCODE_BUTTON_R2:   g_pad_r_key = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_BUTTON_L1:   g_pad_l_key = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_BUTTON_R1:   g_pad_r_key = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_BUTTON_L2:   g_pad_trigger_key_l = pressed; return true;
+		case AKEYCODE_BUTTON_R2:   g_pad_trigger_key_r = pressed; return true;
 		case AKEYCODE_BUTTON_MODE:
-		case AKEYCODE_BUTTON_THUMBL: g_pad_menu_down = pressed; return true;
+		case AKEYCODE_BUTTON_THUMBR: g_pad_menu_down = pressed; return true;
+		case AKEYCODE_BUTTON_THUMBL: return true;   // no longer opens the menu
 		default: break;
 	}
 
