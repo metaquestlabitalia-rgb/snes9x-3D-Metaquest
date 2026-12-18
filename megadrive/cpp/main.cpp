@@ -179,6 +179,22 @@ struct App {
 	vr::ScreenGeometry screen;
 	XrPosef screen_pose{{0, 0, 0, 1}, {0, 0, 0}};
 	bool screen_placed = false;   // something is on screen
+
+	// The menu has a place of its own, beside the screen by default and
+	// moved independently of it.
+	XrPosef menu_pose{{0, 0, 0, 1}, {0, 0, 0}};
+	bool menu_placed = false;
+
+	// What each hand is holding while its grip is squeezed.
+	enum class Held { Nothing, Screen, Menu };
+	Held held[2] = {Held::Nothing, Held::Nothing};
+	XrPosef hand_at_grab[2]{};
+	XrPosef object_at_grab[2]{};
+	bool two_hands = false;
+	float hands_apart_at_grab = 0.0f;
+	XrVector3f hands_middle_at_grab{};
+	XrPosef screen_at_grab{};
+	float angle_at_grab = 0.0f;
 	bool screen_tracked = false;  // ...and it was placed from a real head pose
 
 	uint64_t last_frame_serial = 0;
@@ -937,6 +953,161 @@ XrVector3f Rotate(const XrQuaternionf &q, const XrVector3f &v)
 	};
 }
 
+// --- menu placement and grabbing -----------------------------------------------
+
+constexpr float kMenuPanelWidth = 1.1f;
+constexpr float kMenuPanelHeight = kMenuPanelWidth * kMenuHeight / static_cast<float>(kMenuWidth);
+
+float YawOf(const XrQuaternionf &q)
+{
+	return std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.y * q.y + q.x * q.x));
+}
+
+XrQuaternionf YawQuaternion(float yaw)
+{
+	return {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+}
+
+XrVector3f Add(const XrVector3f &a, const XrVector3f &b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+XrVector3f Sub(const XrVector3f &a, const XrVector3f &b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+float Length(const XrVector3f &v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+
+// Beside the screen, to the right and a little closer, turned to face the
+// player: it no longer covers the picture while settings are changed.
+void PlaceMenu()
+{
+	constexpr float kAngle = 0.70f;      // about 40 degrees to the right
+	constexpr float kDistance = 1.6f;
+
+	const XrVector3f local = {std::sin(kAngle) * kDistance, -0.15f, -std::cos(kAngle) * kDistance};
+	const float yaw = YawOf(g_app.screen_pose.orientation);
+
+	g_app.menu_pose.position = Add(g_app.screen_pose.position,
+	                               Rotate(g_app.screen_pose.orientation, local));
+	g_app.menu_pose.orientation = YawQuaternion(yaw - kAngle);
+	g_app.menu_placed = true;
+}
+
+// Whether a ray from the controller passes through the menu panel.
+bool AimsAtMenu(const XrPosef &aim)
+{
+	if (!g_app.menu_placed)
+		return false;
+
+	const XrQuaternionf &m = g_app.menu_pose.orientation;
+	const XrQuaternionf inverse = {-m.x, -m.y, -m.z, m.w};
+
+	const XrVector3f origin = Rotate(inverse, Sub(aim.position, g_app.menu_pose.position));
+	const XrVector3f direction = Rotate(inverse, Rotate(aim.orientation, {0.0f, 0.0f, -1.0f}));
+
+	if (std::fabs(direction.z) < 1e-4f)
+		return false;
+	const float t = -origin.z / direction.z;
+	if (t <= 0.0f)
+		return false;
+
+	const float x = origin.x + direction.x * t;
+	const float y = origin.y + direction.y * t;
+	return std::fabs(x) <= kMenuPanelWidth * 0.6f && std::fabs(y) <= kMenuPanelHeight * 0.6f;
+}
+
+// Moves `object` the way the hand moved since it was grabbed: along with it,
+// and turned by the same amount about the vertical, so it stays upright.
+XrPosef FollowHand(const XrPosef &hand_then, const XrPosef &hand_now, const XrPosef &object_then)
+{
+	const float turn = YawOf(hand_now.orientation) - YawOf(hand_then.orientation);
+	const XrQuaternionf spin = YawQuaternion(turn);
+
+	XrPosef result;
+	result.position = Add(hand_now.position, Rotate(spin, Sub(object_then.position, hand_then.position)));
+	result.orientation = YawQuaternion(YawOf(object_then.orientation) + turn);
+	return result;
+}
+
+// With the menu open, squeezing a grip picks up what the controller points
+// at: the menu if it points at the menu, the screen otherwise.  Both grips on
+// the screen move it and make it bigger or smaller as the hands move apart
+// or together.
+void UpdateGrab(XrTime time)
+{
+	XrPosef hands[2];
+	bool tracked[2];
+	for (int hand = 0; hand < 2; hand++)
+	{
+		tracked[hand] = input::HandAim(hand, g_app.local_space, time, hands[hand]);
+		const bool squeezed = tracked[hand] && input::GripHeld(hand);
+
+		if (!squeezed)
+		{
+			g_app.held[hand] = App::Held::Nothing;
+			continue;
+		}
+
+		if (g_app.held[hand] == App::Held::Nothing)
+		{
+			g_app.held[hand] = AimsAtMenu(hands[hand]) ? App::Held::Menu : App::Held::Screen;
+			g_app.hand_at_grab[hand] = hands[hand];
+			g_app.object_at_grab[hand] =
+				g_app.held[hand] == App::Held::Menu ? g_app.menu_pose : g_app.screen_pose;
+		}
+	}
+
+	const bool both_on_screen =
+		g_app.held[0] == App::Held::Screen && g_app.held[1] == App::Held::Screen;
+
+	if (both_on_screen)
+	{
+		const XrVector3f middle = {(hands[0].position.x + hands[1].position.x) * 0.5f,
+		                           (hands[0].position.y + hands[1].position.y) * 0.5f,
+		                           (hands[0].position.z + hands[1].position.z) * 0.5f};
+		const float apart = Length(Sub(hands[0].position, hands[1].position));
+
+		if (!g_app.two_hands)
+		{
+			g_app.two_hands = true;
+			g_app.hands_apart_at_grab = std::max(apart, 0.05f);
+			g_app.hands_middle_at_grab = middle;
+			g_app.screen_at_grab = g_app.screen_pose;
+			g_app.angle_at_grab = g_app.screen.central_angle;
+		}
+
+		g_app.screen_pose.position =
+			Add(g_app.screen_at_grab.position, Sub(middle, g_app.hands_middle_at_grab));
+		g_app.screen.central_angle =
+			std::clamp(g_app.angle_at_grab * apart / g_app.hands_apart_at_grab,
+			           vr::kMinAngle, vr::kMaxAngle);
+		g_app.screen_tracked = true;
+		g_app.screen_placed = true;
+		return;
+	}
+
+	if (g_app.two_hands)
+	{
+		// One hand let go: carry on with the other from where things are now.
+		g_app.two_hands = false;
+		for (int hand = 0; hand < 2; hand++)
+			if (g_app.held[hand] == App::Held::Screen)
+			{
+				g_app.hand_at_grab[hand] = hands[hand];
+				g_app.object_at_grab[hand] = g_app.screen_pose;
+			}
+	}
+
+	for (int hand = 0; hand < 2; hand++)
+	{
+		if (g_app.held[hand] == App::Held::Menu)
+			g_app.menu_pose = FollowHand(g_app.hand_at_grab[hand], hands[hand],
+			                             g_app.object_at_grab[hand]);
+		else if (g_app.held[hand] == App::Held::Screen)
+		{
+			g_app.screen_pose = FollowHand(g_app.hand_at_grab[hand], hands[hand],
+			                               g_app.object_at_grab[hand]);
+			g_app.screen_tracked = true;
+			g_app.screen_placed = true;
+		}
+	}
+}
+
 // Fills the two backdrop swapchains and fills in the projection views.
 // Returns false if the views could not be located this frame.
 bool RenderBackdrop(XrTime predicted_time)
@@ -1176,25 +1347,14 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
 	XrCompositionLayerQuad menu_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
 	if (have_menu)
 	{
-		const float distance = std::min(1.8f, g_app.screen.radius * 0.5f);
-		const float panel_width = 1.1f;
-
 		menu_layer.layerFlags = 0;
 		menu_layer.space = g_app.local_space;
 		menu_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
 		menu_layer.subImage.swapchain = g_app.menu_swapchain;
 		menu_layer.subImage.imageRect = {{0, 0}, {kMenuWidth, kMenuHeight}};
 		menu_layer.subImage.imageArrayIndex = 0;
-		menu_layer.pose = g_app.screen_pose;
-
-		const XrVector3f forward =
-			Rotate(g_app.screen_pose.orientation, {0.0f, 0.0f, -distance});
-		menu_layer.pose.position.x += forward.x;
-		menu_layer.pose.position.y += forward.y;
-		menu_layer.pose.position.z += forward.z;
-
-		menu_layer.size = {panel_width,
-		                   panel_width * kMenuHeight / static_cast<float>(kMenuWidth)};
+		menu_layer.pose = g_app.menu_pose;
+		menu_layer.size = {kMenuPanelWidth, kMenuPanelHeight};
 
 		layers[layer_count++] =
 			reinterpret_cast<const XrCompositionLayerBaseHeader *>(&menu_layer);
@@ -1520,7 +1680,7 @@ void android_main(android_app *app)
 		renderer::SetGamma(g_app.screen.gamma);
 		renderer::SetEffects(g_app.screen.upscale, g_app.screen.screen_effect,
 		                     g_app.screen.depth_blur);
-		renderer::SetSpriteVolume(g_app.screen.sprite_volume);
+		renderer::SetSpriteVolume(g_app.screen.sprite_volume, g_app.screen.stereo);
 		renderer::SetEdgeFade(vr::kEdgeFadeWidths[std::clamp(g_app.screen.edge_fade, 0,
 		                                                     vr::kEdgeFadeCount - 1)]);
 		SetPassthrough(g_app.screen.passthrough);
@@ -1569,7 +1729,22 @@ void android_main(android_app *app)
 		}
 
 		if (action == menu::Action::Recenter || !g_app.screen_tracked)
+		{
 			PlaceScreen(frame_state.predictedDisplayTime);
+			g_app.menu_placed = false;
+		}
+
+		if (menu::IsOpen())
+		{
+			if (!g_app.menu_placed && g_app.screen_placed)
+				PlaceMenu();
+			UpdateGrab(frame_state.predictedDisplayTime);
+		}
+		else
+		{
+			g_app.held[0] = g_app.held[1] = App::Held::Nothing;
+			g_app.two_hands = false;
+		}
 
 		const bool should_render = frame_state.shouldRender == XR_TRUE;
 		bool have_backdrop = false;

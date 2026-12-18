@@ -39,7 +39,7 @@ Tutti spenti all'inizio, si accendono e spengono dal menu:
 
 - **Sprite volume → Low / Medium / High**: dà volume ai personaggi. Ogni
   sprite si "gonfia" verso di te, di più al centro e per niente sul contorno,
-  come un cuscino. Guardato di fronte resta identico pixel per pixel: cambia
+  come un cuscino; con High il centro esce di quasi un metro. Guardato di fronte resta identico pixel per pixel: cambia
   solo la profondità.
 - **Pixel art filter → xBR**: arrotonda le scalette della pixel art. Lavora su
   ogni strato da solo, una volta per fotogramma del gioco (a 3x), così i
@@ -65,6 +65,19 @@ Gli stessi filtri e opzioni ci sono anche in Snes9x 3D.
 
 I giochi Master System e Game Gear partono, ma restano piatti: usano un'altra
 modalità video che lo split non gestisce.
+
+## Menu e schermo con i controller
+
+Il menu si apre a destra dello schermo, girato verso di te, così mentre cambi
+le impostazioni vedi il gioco. Con il menu aperto e i controller Touch in mano:
+
+- **punta il menu e stringi il grip** (il tasto laterale): il menu ti segue
+  finché tieni stretto, e resta dove lo lasci;
+- **punta altrove e stringi il grip**: prendi lo schermo e lo sposti o lo giri;
+- **stringi tutti e due i grip** sullo schermo: lo sposti con le due mani e,
+  allargando o avvicinando le mani, lo ingrandisci o rimpicciolisci.
+
+*Recenter screen* rimette schermo e menu davanti a te.
 
 ## Comandi
 

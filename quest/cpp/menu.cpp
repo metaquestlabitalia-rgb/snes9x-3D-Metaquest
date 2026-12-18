@@ -917,7 +917,7 @@ void Draw(const vr::ScreenGeometry &screen, uint16_t *pixels, int width, int hei
 
 	const std::string footer = g_message_timer > 0.0f
 		? emu::LastStateMessage()
-		: std::string("Stick: move / change    A: select");
+		: std::string("Stick: move/change   A: select   Grip: grab");
 
 	DrawText(pixels, width, height, kMarginX, height - 60, footer,
 	         g_message_timer > 0.0f ? kTitle : kDimText, kRomScale * 2);

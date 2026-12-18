@@ -24,6 +24,10 @@ XrActionSet g_action_set = XR_NULL_HANDLE;
 XrAction g_dpad_action = XR_NULL_HANDLE;
 XrAction g_menu_action = XR_NULL_HANDLE;
 
+// Aim poses, for grabbing the screen and the menu.
+XrAction g_aim_action[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
+XrSpace g_aim_space[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
+
 struct PhysicalInput {
 	const char *name;
 	const char *action;
@@ -223,6 +227,8 @@ bool Init(XrInstance instance, XrSession session)
 
 	g_dpad_action = make_action("dpad", "D-pad", XR_ACTION_TYPE_VECTOR2F_INPUT);
 	g_menu_action = make_action("menu", "Options menu", XR_ACTION_TYPE_BOOLEAN_INPUT);
+	g_aim_action[0] = make_action("left_aim", "Left hand", XR_ACTION_TYPE_POSE_INPUT);
+	g_aim_action[1] = make_action("right_aim", "Right hand", XR_ACTION_TYPE_POSE_INPUT);
 
 	for (auto &entry : g_inputs)
 		entry.handle = make_action(entry.action, entry.name, XR_ACTION_TYPE_BOOLEAN_INPUT);
@@ -230,6 +236,8 @@ bool Init(XrInstance instance, XrSession session)
 	std::vector<XrActionSuggestedBinding> bindings;
 	bindings.push_back({g_dpad_action, ToPath(instance, "/user/hand/left/input/thumbstick")});
 	bindings.push_back({g_menu_action, ToPath(instance, "/user/hand/left/input/menu/click")});
+	bindings.push_back({g_aim_action[0], ToPath(instance, "/user/hand/left/input/aim/pose")});
+	bindings.push_back({g_aim_action[1], ToPath(instance, "/user/hand/right/input/aim/pose")});
 
 	for (auto &entry : g_inputs)
 		bindings.push_back({entry.handle, ToPath(instance, entry.binding)});
@@ -269,11 +277,52 @@ bool Init(XrInstance instance, XrSession session)
 		return false;
 	}
 
+	for (int hand = 0; hand < 2; hand++)
+	{
+		XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+		space_info.action = g_aim_action[hand];
+		space_info.poseInActionSpace = XrPosef{{0, 0, 0, 1}, {0, 0, 0}};
+		if (XR_FAILED(xrCreateActionSpace(session, &space_info, &g_aim_space[hand])))
+		{
+			LOGW("xr: no aim space for hand %d", hand);
+			g_aim_space[hand] = XR_NULL_HANDLE;
+		}
+	}
+
 	return true;
+}
+
+bool HandAim(int hand, XrSpace base, XrTime time, XrPosef &pose)
+{
+	if (hand < 0 || hand > 1 || g_aim_space[hand] == XR_NULL_HANDLE)
+		return false;
+
+	constexpr XrSpaceLocationFlags kNeeded =
+		XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+
+	XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+	if (XR_FAILED(xrLocateSpace(g_aim_space[hand], base, time, &location)) ||
+	    (location.locationFlags & kNeeded) != kNeeded)
+		return false;
+
+	pose = location.pose;
+	return true;
+}
+
+bool GripHeld(int hand)
+{
+	return g_inputs[hand == 0 ? kLeftGrip : kRightGrip].down;
 }
 
 void Shutdown()
 {
+	for (XrSpace &space : g_aim_space)
+		if (space != XR_NULL_HANDLE)
+		{
+			xrDestroySpace(space);
+			space = XR_NULL_HANDLE;
+		}
+
 	if (g_action_set != XR_NULL_HANDLE)
 		xrDestroyActionSet(g_action_set);
 	g_action_set = XR_NULL_HANDLE;

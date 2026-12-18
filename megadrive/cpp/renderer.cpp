@@ -48,6 +48,7 @@ GLuint g_puff_texture = 0;
 std::vector<uint8_t> g_puff;
 std::vector<uint8_t> g_puff_distance;
 int g_sprite_volume = 0;
+float g_stereo = 0.02f;
 bool g_puff_valid = false;
 float g_edge_fade = 0.0f;
 int g_depth_blur = 0;
@@ -352,7 +353,7 @@ vec2 LayerUV(int i, vec2 base, float mode7Shift)
 
     if (uPuffStrength > 0.0 && uPuffLayer == float(i))
     {
-        for (int n = 0; n < 3; n++)
+        for (int n = 0; n < 4; n++)
         {
             float thickness = texture(uPuff, uv).r;
             uv.x = clamp(base.x + displacement - uBackdropShift * uPuffStrength * thickness,
@@ -835,7 +836,7 @@ constexpr int kSpriteLayer = emu::kLayerCount - 1;
 
 // How many texels in from its outline a sprite reaches full thickness.  Small
 // sprites come out as a dome, big ones as a slab with rounded edges.
-constexpr int kPuffRadius = 7;
+constexpr int kPuffRadius = 9;
 
 // Distance of every covered sprite texel from the nearest uncovered one, by a
 // two-pass chamfer (2 straight, 3 diagonal), then shaped into a dome.
@@ -1283,9 +1284,10 @@ void UploadFrame(const emu::Frame &frame)
 		g_upscaled_valid = false;
 }
 
-void SetSpriteVolume(int level)
+void SetSpriteVolume(int level, float stereo)
 {
 	g_sprite_volume = level;
+	g_stereo = stereo;
 }
 
 void SetEdgeFade(float width)
@@ -1445,14 +1447,20 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 	// picture has two texels to each of them.
 	glUniform1f(glGetUniformLocation(g_program, "uEdgeFade"), g_edge_fade);
 
-	// Sprite volume, as a fraction of the whole depth range: how far the
-	// middle of a sprite comes forward of the sprite layer.
-	static const float kVolume[] = {0.0f, 0.10f, 0.18f, 0.28f};
+	// Sprite volume: how far apart the two eyes see the middle of a sprite,
+	// in metres on the screen, beyond where its layer already is.  Set apart
+	// from the depth between layers, which is only a few pixels: as a share
+	// of that it was too small to see.  At three metres, the strongest brings
+	// the middle of a sprite most of a metre forward.
+	static const float kVolumeMetres[] = {0.0f, 0.008f, 0.016f, 0.028f};
+	const float volume = g_stereo > 0.0005f
+		? kVolumeMetres[std::clamp(g_sprite_volume, 0, 3)] / g_stereo
+		: 0.0f;
 	glActiveTexture(GL_TEXTURE8);
 	glBindTexture(GL_TEXTURE_2D, g_puff_texture);
 	glUniform1i(glGetUniformLocation(g_program, "uPuff"), 8);
 	glUniform1f(glGetUniformLocation(g_program, "uPuffStrength"),
-	            g_puff_valid ? kVolume[std::clamp(g_sprite_volume, 0, 3)] : 0.0f);
+	            g_puff_valid ? volume : 0.0f);
 	glUniform1f(glGetUniformLocation(g_program, "uPuffLayer"), static_cast<float>(kSpriteLayer));
 	glUniform1f(glGetUniformLocation(g_program, "uScreenEffect"),
 	            static_cast<float>(g_screen_effect));

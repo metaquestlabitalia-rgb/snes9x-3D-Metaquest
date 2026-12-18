@@ -40,6 +40,11 @@ struct Controls {
 };
 
 bool Init(XrInstance instance, XrSession session);
+
+// Where a Touch controller points from, in `base` space, and whether its grip
+// is squeezed.  hand 0 is left, 1 right.  False if it is not being tracked.
+bool HandAim(int hand, XrSpace base, XrTime time, XrPosef &pose);
+bool GripHeld(int hand);
 void Shutdown();
 
 // Polls the controllers.  While the menu is open the Mega Drive pad is left alone
