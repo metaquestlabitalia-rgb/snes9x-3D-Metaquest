@@ -120,8 +120,11 @@ void MakeDataDirs(const std::string &base);
 
 namespace {
 
-constexpr int kSwapchainWidth = 2048;
-constexpr int kSwapchainHeight = 1536;
+// About 1.4 times what the headset shows of a screen this size, which is
+// plenty: the compositor resamples it anyway.  It used to be 2048x1536, close
+// to twice the pixels for nothing anyone could see.
+constexpr int kSwapchainWidth = 1600;
+constexpr int kSwapchainHeight = 1200;
 
 // The backdrop is a flat colour, so it needs no resolution to speak of.
 constexpr int kBackdropSize = 256;
@@ -158,6 +161,14 @@ struct App {
 	bool resumed = false;
 	bool exit_requested = false;
 	bool have_cylinder_layer = false;
+
+	// The eyes are only redrawn when something in them changes: a new
+	// emulated frame, or a setting.  The headset runs at 72 to 120 Hz and the
+	// game at 50 or 60, so most display frames can show the same image again.
+	int eyes_ready = 0;              // eyes holding a current image
+	std::string eye_signature;       // the settings they were drawn with
+	bool menu_image_ready = false;
+	int backdrop_state = -1;         // -1 never drawn, 0 opaque, 1 clear
 	bool have_refresh_rate = false;
 
 	// The room around the screen, through the headset's cameras.
@@ -1146,8 +1157,25 @@ bool RenderBackdrop(XrTime predicted_time)
 	if ((view_state.viewStateFlags & kNeeded) != kNeeded || view_count != 2)
 		return false;
 
+	// The backdrop is one flat colour: it only needs clearing again when the
+	// room is switched on or off.  The views still move every frame.
+	const int backdrop_state = g_app.passthrough_running ? 1 : 0;
+	const bool clear = backdrop_state != g_app.backdrop_state;
+
 	for (int eye = 0; eye < 2; eye++)
 	{
+		XrCompositionLayerProjectionView &view = g_app.projection_views[eye];
+		view.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+		view.next = nullptr;
+		view.pose = views[eye].pose;
+		view.fov = views[eye].fov;
+		view.subImage.swapchain = g_app.backdrop_swapchain[eye];
+		view.subImage.imageRect = {{0, 0}, {kBackdropSize, kBackdropSize}};
+		view.subImage.imageArrayIndex = 0;
+
+		if (!clear)
+			continue;
+
 		uint32_t index = 0;
 		if (XR_FAILED(xrAcquireSwapchainImage(g_app.backdrop_swapchain[eye], nullptr, &index)))
 			return false;
@@ -1172,17 +1200,10 @@ bool RenderBackdrop(XrTime predicted_time)
 			                              renderer::SrgbToLinear(0.03f));
 
 		xrReleaseSwapchainImage(g_app.backdrop_swapchain[eye], nullptr);
-
-		XrCompositionLayerProjectionView &projection = g_app.projection_views[eye];
-		projection.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-		projection.next = nullptr;
-		projection.pose = views[eye].pose;
-		projection.fov = views[eye].fov;
-		projection.subImage.swapchain = g_app.backdrop_swapchain[eye];
-		projection.subImage.imageRect = {{0, 0}, {kBackdropSize, kBackdropSize}};
-		projection.subImage.imageArrayIndex = 0;
 	}
 
+	if (clear)
+		g_app.backdrop_state = backdrop_state;
 	return true;
 }
 
@@ -1216,6 +1237,11 @@ bool RenderMenu()
 	if (!menu::IsOpen() && !notice)
 		return false;
 
+	// Unchanged since it was last drawn: submit the same image again.
+	const bool redraw = notice ? menu::NoticeNeedsRedraw() : menu::NeedsRedraw();
+	if (!redraw && g_app.menu_image_ready)
+		return true;
+
 	uint32_t index = 0;
 	if (XR_FAILED(xrAcquireSwapchainImage(g_app.menu_swapchain, nullptr, &index)))
 		return false;
@@ -1226,31 +1252,38 @@ bool RenderMenu()
 		return false;
 
 	if (notice)
-	{
-		if (menu::NoticeNeedsRedraw())
-		{
-			menu::DrawNotice(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
-			renderer::UploadOverlay(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
-		}
-	}
-	else if (menu::NeedsRedraw())
-	{
+		menu::DrawNotice(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
+	else
 		menu::Draw(g_app.screen, g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
-		renderer::UploadOverlay(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
-	}
+	renderer::UploadOverlay(g_app.menu_pixels.data(), kMenuWidth, kMenuHeight);
 
 	renderer::DrawOverlay(g_app.menu_images[index].image, kMenuWidth, kMenuHeight);
 	xrReleaseSwapchainImage(g_app.menu_swapchain, nullptr);
+	g_app.menu_image_ready = true;
 	return true;
 }
 
 // Renders the screen, one pass per eye when stereo is on.  Returns the number
 // of eyes actually drawn.
+// Everything besides the emulated frame that changes what the eyes show.
+std::string EyeSignature()
+{
+	const vr::ScreenGeometry &s = g_app.screen;
+	char text[256];
+	snprintf(text, sizeof(text), "%g %g %g %d %d %g %d %d %d %d %d %d",
+	         s.radius, s.central_angle, s.stereo, s.layer_split ? 1 : 0, s.filter, s.gamma,
+	         s.upscale, s.screen_effect, s.depth_blur, s.edge_fade, s.sprite_volume,
+	         s.line_parallax ? 1 : 0);
+	return text;
+}
+
 int RenderFrame()
 {
 	emu::Frame frame;
+	bool changed = false;
 	if (emu::AcquireFrame(frame, g_app.last_frame_serial))
 	{
+		changed = true;
 		renderer::UploadFrame(frame);
 		g_app.last_frame_serial = frame.serial;
 
@@ -1270,6 +1303,14 @@ int RenderFrame()
 
 	const bool stereo = g_app.screen.stereo > 0.0f;
 	const int eyes = stereo ? 2 : 1;
+
+	// Nothing new: the images released last time are still the right ones,
+	// and the compositor shows the last released image of each swapchain.
+	const std::string signature = EyeSignature();
+	if (!changed && g_app.eyes_ready == eyes && signature == g_app.eye_signature)
+		return eyes;
+	g_app.eye_signature = signature;
+	g_app.eyes_ready = 0;
 
 	for (int eye = 0; eye < eyes; eye++)
 	{
@@ -1293,6 +1334,7 @@ int RenderFrame()
 		                  kSwapchainWidth, kSwapchainHeight, shift);
 
 		xrReleaseSwapchainImage(g_app.screen_swapchain[eye], nullptr);
+		g_app.eyes_ready = eye + 1;
 	}
 
 	return eyes;
