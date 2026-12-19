@@ -1337,6 +1337,13 @@ void UploadFrame(const emu::Frame &frame)
 		g_upscaled_valid = false;
 }
 
+void ForgetFramebuffers()
+{
+	for (auto &entry : g_framebuffers)
+		glDeleteFramebuffers(1, &entry.second);
+	g_framebuffers.clear();
+}
+
 void SetLineParallax(bool enabled)
 {
 	g_line_parallax = enabled;

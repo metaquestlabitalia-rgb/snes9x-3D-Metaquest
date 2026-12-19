@@ -120,11 +120,10 @@ void MakeDataDirs(const std::string &base);
 
 namespace {
 
-// About 1.4 times what the headset shows of a screen this size, which is
-// plenty: the compositor resamples it anyway.  It used to be 2048x1536, close
-// to twice the pixels for nothing anyone could see.
-constexpr int kSwapchainWidth = 1600;
-constexpr int kSwapchainHeight = 1200;
+// The screen's image size is a setting (Resolution); these are the current
+// one, set when the swapchains are made.
+int kSwapchainWidth = 2048;
+int kSwapchainHeight = 1536;
 
 // The backdrop is a flat colour, so it needs no resolution to speak of.
 constexpr int kBackdropSize = 256;
@@ -169,6 +168,8 @@ struct App {
 	std::string eye_signature;       // the settings they were drawn with
 	bool menu_image_ready = false;
 	int backdrop_state = -1;         // -1 never drawn, 0 opaque, 1 clear
+	int64_t swapchain_format = 0;
+	int resolution_made = 0;
 	bool have_refresh_rate = false;
 
 	// The room around the screen, through the headset's cameras.
@@ -315,6 +316,8 @@ void LoadScreenConfig()
 		else if (key == "screenfx")
 			g_app.screen.screen_effect =
 				std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+		else if (key == "resolution")
+			g_app.screen.resolution = std::clamp(atoi(value.c_str()), 0, vr::kResolutionCount - 1);
 		else if (key == "displayrate")
 			g_app.screen.display_rate = std::clamp(atoi(value.c_str()), 0, vr::kDisplayRateCount - 1);
 		else if (key == "lineparallax")
@@ -357,6 +360,7 @@ void SaveScreenConfig()
 	fprintf(file, "spritevolume=%d\n", g_app.screen.sprite_volume);
 	fprintf(file, "lineparallax=%d\n", g_app.screen.line_parallax ? 1 : 0);
 	fprintf(file, "displayrate=%d\n", g_app.screen.display_rate);
+	fprintf(file, "resolution=%d\n", g_app.screen.resolution);
 	fprintf(file, "passthrough=%d\n", g_app.screen.passthrough ? 1 : 0);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
@@ -602,6 +606,57 @@ bool InitSession()
 	return true;
 }
 
+// The two screen swapchains, at the size the Resolution setting asks for.
+// Made again, from scratch, when that setting changes.
+bool CreateScreenSwapchains()
+{
+	const int setting = std::clamp(g_app.screen.resolution, 0, vr::kResolutionCount - 1);
+	kSwapchainWidth = vr::kResolutionWidths[setting];
+	kSwapchainHeight = vr::kResolutionHeights[setting];
+	g_app.resolution_made = setting;
+
+	XrSwapchainCreateInfo create{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+	create.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+	create.format = g_app.swapchain_format;
+	create.sampleCount = 1;
+	create.width = kSwapchainWidth;
+	create.height = kSwapchainHeight;
+	create.faceCount = 1;
+	create.arraySize = 1;
+	create.mipCount = 1;
+
+	uint32_t image_count = 0;
+	for (int eye = 0; eye < 2; eye++)
+	{
+		if (!Check(xrCreateSwapchain(g_app.session, &create, &g_app.screen_swapchain[eye]),
+		           "xrCreateSwapchain(screen)"))
+			return false;
+
+		xrEnumerateSwapchainImages(g_app.screen_swapchain[eye], 0, &image_count, nullptr);
+		g_app.screen_images[eye].assign(image_count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+		xrEnumerateSwapchainImages(
+			g_app.screen_swapchain[eye], image_count, &image_count,
+			reinterpret_cast<XrSwapchainImageBaseHeader *>(g_app.screen_images[eye].data()));
+	}
+
+	g_app.eyes_ready = 0;
+	LOGI("xr: screen swapchains %dx%d, %u images each", kSwapchainWidth, kSwapchainHeight,
+	     image_count);
+	return true;
+}
+
+void RecreateScreenSwapchains()
+{
+	renderer::ForgetFramebuffers();
+	for (XrSwapchain &swapchain : g_app.screen_swapchain)
+		if (swapchain != XR_NULL_HANDLE)
+		{
+			xrDestroySwapchain(swapchain);
+			swapchain = XR_NULL_HANDLE;
+		}
+	CreateScreenSwapchains();
+}
+
 bool InitSwapchain()
 {
 	uint32_t format_count = 0;
@@ -624,32 +679,11 @@ bool InitSwapchain()
 			break;
 		}
 
-	XrSwapchainCreateInfo create{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-	create.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-	create.format = chosen;
-	create.sampleCount = 1;
-	create.width = kSwapchainWidth;
-	create.height = kSwapchainHeight;
-	create.faceCount = 1;
-	create.arraySize = 1;
-	create.mipCount = 1;
+	g_app.swapchain_format = chosen;
+	if (!CreateScreenSwapchains())
+		return false;
 
-	uint32_t image_count = 0;
-	for (int eye = 0; eye < 2; eye++)
-	{
-		if (!Check(xrCreateSwapchain(g_app.session, &create, &g_app.screen_swapchain[eye]),
-		           "xrCreateSwapchain(screen)"))
-			return false;
-
-		xrEnumerateSwapchainImages(g_app.screen_swapchain[eye], 0, &image_count, nullptr);
-		g_app.screen_images[eye].resize(image_count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
-		xrEnumerateSwapchainImages(
-			g_app.screen_swapchain[eye], image_count, &image_count,
-			reinterpret_cast<XrSwapchainImageBaseHeader *>(g_app.screen_images[eye].data()));
-	}
-
-	LOGI("xr: screen swapchains %dx%d, %u images each, format 0x%llx",
-	     kSwapchainWidth, kSwapchainHeight, image_count, (unsigned long long) chosen);
+	LOGI("xr: swapchain format 0x%llx", (unsigned long long) chosen);
 
 	// Backdrop swapchains.  These only ever hold a flat colour, so a small
 	// image is plenty no matter what the runtime recommends.
@@ -1788,6 +1822,9 @@ void android_main(android_app *app)
 
 		// Re-picked when the cartridge changes, since PAL and NTSC want
 		// different display rates.
+		if (g_app.screen.resolution != g_app.resolution_made)
+			RecreateScreenSwapchains();
+
 		if (emu::FramesPerSecond() != g_app.rate_chosen_for_fps ||
 		    g_app.screen.display_rate != g_app.rate_chosen_for_setting)
 			ChooseRefreshRate(emu::FramesPerSecond());

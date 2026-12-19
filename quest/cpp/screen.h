@@ -65,9 +65,17 @@ struct ScreenGeometry {
 	// for a 60 Hz game where the headset offers it), otherwise an entry of
 	// kDisplayRates.  A lower rate leaves the headset more time per frame.
 	int display_rate = 0;
+
+	int resolution = 0;
 };
 
 constexpr int kDisplayRates[] = {0, 72, 90, 120};
+
+// Size of the image the screen is drawn into, per eye: 0 high (2048x1536),
+// 1 medium (1600x1200), 2 low (1280x960).
+constexpr int kResolutionWidths[] = {2048, 1600, 1280};
+constexpr int kResolutionHeights[] = {1536, 1200, 960};
+constexpr int kResolutionCount = 3;
 constexpr int kDisplayRateCount = 4;
 
 constexpr int kSpriteVolumeCount = 4;

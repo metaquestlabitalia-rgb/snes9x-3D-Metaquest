@@ -51,6 +51,10 @@ void SetSpriteVolume(int level, float stereo);
 // Gives each band of a layer the depth its scrolling speed implies.
 void SetLineParallax(bool enabled);
 
+// Forgets the framebuffers made for swapchain images, before those images are
+// destroyed and new ones made (their names may come back for other images).
+void ForgetFramebuffers();
+
 // Trim applied before the picture is handed over; 1.0 leaves it alone, higher
 // darkens.
 void SetGamma(float gamma);
