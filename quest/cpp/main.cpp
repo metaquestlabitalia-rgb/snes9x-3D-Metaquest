@@ -377,6 +377,8 @@ void WriteScreenSettings(FILE *file, const vr::ScreenGeometry &screen)
 	fprintf(file, "passthrough=%d\n", screen.passthrough ? 1 : 0);
 }
 
+void SaveScreenConfig();
+
 // Where a game's own look is kept: one small file per ROM, by its name.
 std::string GameLookPath(const std::string &rom)
 {
