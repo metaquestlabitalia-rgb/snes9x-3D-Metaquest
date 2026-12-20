@@ -223,6 +223,13 @@ struct App {
 	std::string base_dir;
 	std::string rom_dir;
 	std::string bindings;
+
+	// Per-game look.  The common settings are kept apart while a game's own
+	// are on screen, and come back when a game without its own is loaded.
+	std::string current_rom;
+	vr::ScreenGeometry common_screen;
+	vr::ScreenGeometry common_at_load;   // the common look when this game started
+	bool game_look_active = false;
 };
 
 App g_app;
@@ -268,6 +275,52 @@ std::string ConfigPath() { return g_app.base_dir + "/vr_screen.cfg"; }
 
 std::string DefaultRomDir() { return g_app.base_dir + "/roms"; }
 
+// One picture setting from a settings file.  False if the key is not one.
+bool ParseScreenSetting(vr::ScreenGeometry &screen, const std::string &key,
+                        const std::string &value)
+{
+	if (key == "radius")
+		screen.radius = std::clamp(strtof(value.c_str(), nullptr),
+		                                 vr::kMinRadius, vr::kMaxRadius);
+	else if (key == "angle")
+		screen.central_angle = std::clamp(strtof(value.c_str(), nullptr),
+		                                        vr::kMinAngle, vr::kMaxAngle);
+	else if (key == "stereo")
+		screen.stereo = std::clamp(strtof(value.c_str(), nullptr),
+		                                 0.0f, vr::kMaxStereo);
+	else if (key == "split")
+		screen.layer_split = atoi(value.c_str()) != 0;
+	else if (key == "gamma")
+		screen.gamma = std::clamp(strtof(value.c_str(), nullptr),
+		                                vr::kMinGamma, vr::kMaxGamma);
+	else if (key == "filter")
+		screen.filter = std::clamp(atoi(value.c_str()), 0, vr::kFilterCount - 1);
+	else if (key == "upscale")
+		screen.upscale = std::clamp(atoi(value.c_str()), 0, 1);
+	else if (key == "screenfx")
+		screen.screen_effect =
+			std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+	else if (key == "resolution")
+		screen.resolution = std::clamp(atoi(value.c_str()), 0, vr::kResolutionCount - 1);
+	else if (key == "displayrate")
+		screen.display_rate = std::clamp(atoi(value.c_str()), 0, vr::kDisplayRateCount - 1);
+	else if (key == "lineparallax")
+		screen.line_parallax = atoi(value.c_str()) != 0;
+	else if (key == "spritevolume")
+		screen.sprite_volume =
+			std::clamp(atoi(value.c_str()), 0, vr::kSpriteVolumeCount - 1);
+	else if (key == "edgefade")
+		screen.edge_fade = std::clamp(atoi(value.c_str()), 0, vr::kEdgeFadeCount - 1);
+	else if (key == "passthrough")
+		screen.passthrough = atoi(value.c_str()) != 0;
+	else if (key == "depthblur")
+		screen.depth_blur =
+			std::clamp(atoi(value.c_str()), 0, vr::kDepthBlurCount - 1);
+	else
+		return false;
+	return true;
+}
+
 void LoadScreenConfig()
 {
 	g_app.rom_dir = DefaultRomDir();
@@ -295,44 +348,9 @@ void LoadScreenConfig()
 		while (!value.empty() && (value.back() == '\n' || value.back() == '\r'))
 			value.pop_back();
 
-		if (key == "radius")
-			g_app.screen.radius = std::clamp(strtof(value.c_str(), nullptr),
-			                                 vr::kMinRadius, vr::kMaxRadius);
-		else if (key == "angle")
-			g_app.screen.central_angle = std::clamp(strtof(value.c_str(), nullptr),
-			                                        vr::kMinAngle, vr::kMaxAngle);
-		else if (key == "stereo")
-			g_app.screen.stereo = std::clamp(strtof(value.c_str(), nullptr),
-			                                 0.0f, vr::kMaxStereo);
-		else if (key == "split")
-			g_app.screen.layer_split = atoi(value.c_str()) != 0;
-		else if (key == "gamma")
-			g_app.screen.gamma = std::clamp(strtof(value.c_str(), nullptr),
-			                                vr::kMinGamma, vr::kMaxGamma);
-		else if (key == "filter")
-			g_app.screen.filter = std::clamp(atoi(value.c_str()), 0, vr::kFilterCount - 1);
-		else if (key == "upscale")
-			g_app.screen.upscale = std::clamp(atoi(value.c_str()), 0, 1);
-		else if (key == "screenfx")
-			g_app.screen.screen_effect =
-				std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
-		else if (key == "resolution")
-			g_app.screen.resolution = std::clamp(atoi(value.c_str()), 0, vr::kResolutionCount - 1);
-		else if (key == "displayrate")
-			g_app.screen.display_rate = std::clamp(atoi(value.c_str()), 0, vr::kDisplayRateCount - 1);
-		else if (key == "lineparallax")
-			g_app.screen.line_parallax = atoi(value.c_str()) != 0;
-		else if (key == "spritevolume")
-			g_app.screen.sprite_volume =
-				std::clamp(atoi(value.c_str()), 0, vr::kSpriteVolumeCount - 1);
-		else if (key == "edgefade")
-			g_app.screen.edge_fade = std::clamp(atoi(value.c_str()), 0, vr::kEdgeFadeCount - 1);
-		else if (key == "passthrough")
-			g_app.screen.passthrough = atoi(value.c_str()) != 0;
-		else if (key == "depthblur")
-			g_app.screen.depth_blur =
-				std::clamp(atoi(value.c_str()), 0, vr::kDepthBlurCount - 1);
-		else if (key == "roms" && !value.empty())
+		if (ParseScreenSetting(g_app.screen, key, value))
+			continue;
+		if (key == "roms" && !value.empty())
 			g_app.rom_dir = value;
 		else if (key == "bindings")
 			g_app.bindings = value;   // applied after input::Init sets defaults
@@ -341,27 +359,122 @@ void LoadScreenConfig()
 	fclose(file);
 }
 
+// The picture settings, in the settings file's format.
+void WriteScreenSettings(FILE *file, const vr::ScreenGeometry &screen)
+{
+	fprintf(file, "radius=%f\n", screen.radius);
+	fprintf(file, "angle=%f\n", screen.central_angle);
+	fprintf(file, "stereo=%f\n", screen.stereo);
+	fprintf(file, "split=%d\n", screen.layer_split ? 1 : 0);
+	fprintf(file, "filter=%d\n", screen.filter);
+	fprintf(file, "gamma=%f\n", screen.gamma);
+	fprintf(file, "upscale=%d\n", screen.upscale);
+	fprintf(file, "screenfx=%d\n", screen.screen_effect);
+	fprintf(file, "depthblur=%d\n", screen.depth_blur);
+	fprintf(file, "edgefade=%d\n", screen.edge_fade);
+	fprintf(file, "spritevolume=%d\n", screen.sprite_volume);
+	fprintf(file, "lineparallax=%d\n", screen.line_parallax ? 1 : 0);
+	fprintf(file, "displayrate=%d\n", screen.display_rate);
+	fprintf(file, "resolution=%d\n", screen.resolution);
+	fprintf(file, "passthrough=%d\n", screen.passthrough ? 1 : 0);
+}
+
+// Where a game's own look is kept: one small file per ROM, by its name.
+std::string GameLookPath(const std::string &rom)
+{
+	const size_t slash = rom.rfind('/');
+	std::string name = slash == std::string::npos ? rom : rom.substr(slash + 1);
+	const size_t dot = name.rfind('.');
+	if (dot != std::string::npos)
+		name = name.substr(0, dot);
+	return g_app.base_dir + "/looks/" + name + ".cfg";
+}
+
+bool LoadGameLook(const std::string &rom, vr::ScreenGeometry &screen)
+{
+	FILE *file = fopen(GameLookPath(rom).c_str(), "r");
+	if (!file)
+		return false;
+
+	char line[1024];
+	while (fgets(line, sizeof(line), file))
+	{
+		char *equals = strchr(line, '=');
+		if (!equals)
+			continue;
+		*equals = '\0';
+		std::string value = equals + 1;
+		while (!value.empty() && (value.back() == '\n' || value.back() == '\r'))
+			value.pop_back();
+		ParseScreenSetting(screen, line, value);
+	}
+	fclose(file);
+	return true;
+}
+
+void SaveGameLook()
+{
+	if (g_app.current_rom.empty())
+		return;
+
+	mkdir((g_app.base_dir + "/looks").c_str(), 0775);
+	FILE *file = fopen(GameLookPath(g_app.current_rom).c_str(), "w");
+	if (!file)
+		return;
+	WriteScreenSettings(file, g_app.screen);
+	fclose(file);
+
+	// The changes made for this game belong to it now, not to every game.
+	if (!g_app.game_look_active)
+		g_app.common_screen = g_app.common_at_load;
+	g_app.game_look_active = true;
+	SaveScreenConfig();
+	LOGI("look saved for %s", g_app.current_rom.c_str());
+}
+
+void ForgetGameLook()
+{
+	if (g_app.current_rom.empty())
+		return;
+	remove(GameLookPath(g_app.current_rom).c_str());
+	if (g_app.game_look_active)
+		g_app.screen = g_app.common_screen;
+	g_app.game_look_active = false;
+	g_app.common_at_load = g_app.common_screen;
+}
+
+// A new game: its own look if it has one, otherwise the common one.
+void ApplyLookFor(const std::string &rom)
+{
+	g_app.current_rom = rom;
+
+	vr::ScreenGeometry look = g_app.game_look_active ? g_app.common_screen : g_app.screen;
+	if (LoadGameLook(rom, look))
+	{
+		if (!g_app.game_look_active)
+			g_app.common_screen = g_app.screen;
+		g_app.screen = look;
+		g_app.game_look_active = true;
+		LOGI("own look for %s", rom.c_str());
+	}
+	else
+	{
+		if (g_app.game_look_active)
+			g_app.screen = g_app.common_screen;
+		g_app.game_look_active = false;
+	}
+	g_app.common_at_load = g_app.game_look_active ? g_app.common_screen : g_app.screen;
+}
+
 void SaveScreenConfig()
 {
 	FILE *file = fopen(ConfigPath().c_str(), "w");
 	if (!file)
 		return;
 
-	fprintf(file, "radius=%f\n", g_app.screen.radius);
-	fprintf(file, "angle=%f\n", g_app.screen.central_angle);
-	fprintf(file, "stereo=%f\n", g_app.screen.stereo);
-	fprintf(file, "split=%d\n", g_app.screen.layer_split ? 1 : 0);
-	fprintf(file, "filter=%d\n", g_app.screen.filter);
-	fprintf(file, "gamma=%f\n", g_app.screen.gamma);
-	fprintf(file, "upscale=%d\n", g_app.screen.upscale);
-	fprintf(file, "screenfx=%d\n", g_app.screen.screen_effect);
-	fprintf(file, "depthblur=%d\n", g_app.screen.depth_blur);
-	fprintf(file, "edgefade=%d\n", g_app.screen.edge_fade);
-	fprintf(file, "spritevolume=%d\n", g_app.screen.sprite_volume);
-	fprintf(file, "lineparallax=%d\n", g_app.screen.line_parallax ? 1 : 0);
-	fprintf(file, "displayrate=%d\n", g_app.screen.display_rate);
-	fprintf(file, "resolution=%d\n", g_app.screen.resolution);
-	fprintf(file, "passthrough=%d\n", g_app.screen.passthrough ? 1 : 0);
+	// With a game's own look in use, the common one is what was in use
+	// before it, not what is on screen now.
+	WriteScreenSettings(file, g_app.game_look_active ? g_app.common_screen : g_app.screen);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
 	fclose(file);
@@ -1774,6 +1887,11 @@ void android_main(android_app *app)
 
 		menu::TickNotice(delta_seconds);
 
+		// Without a game's own look, what is changed is the common look.
+		if (!g_app.game_look_active)
+			g_app.common_screen = g_app.screen;
+		menu::SetGameLook(g_app.current_rom.empty() ? 0 : (g_app.game_look_active ? 2 : 1));
+
 		if (controls.quick_save || controls.quick_load)
 		{
 			if (controls.quick_save)
@@ -1841,6 +1959,15 @@ void android_main(android_app *app)
 
 			case menu::Action::LoadRom:
 				emu::RequestLoadRom(g_app.rom_dir + "/" + menu::SelectedRom());
+				ApplyLookFor(g_app.rom_dir + "/" + menu::SelectedRom());
+				break;
+
+			case menu::Action::SaveGameLook:
+				SaveGameLook();
+				break;
+
+			case menu::Action::ForgetGameLook:
+				ForgetGameLook();
 				break;
 
 			case menu::Action::OpenFolder:

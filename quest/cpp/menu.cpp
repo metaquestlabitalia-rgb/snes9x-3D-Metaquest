@@ -44,7 +44,7 @@ constexpr uint16_t kTitle     = 0xFD20;
 // The main page holds what you reach for while playing. Anything set once and
 // left alone lives a level down, so the list stays short enough to read.
 enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
-            kRecenter, kCloseItem, kItemCount };
+            kGameLook, kCommonLook, kRecenter, kCloseItem, kItemCount };
 
 enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
                    kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kDepthBlur, kEdgeFade,
@@ -84,6 +84,7 @@ float g_last_gamma = -1.0f;
 int g_last_split = -1;
 int g_last_filter = -1;
 int g_last_effects = -1;
+int g_game_look = 0;
 bool g_passthrough_available = false;
 bool g_mode_held = false;
 bool g_mode_was_held = false;
@@ -244,6 +245,8 @@ const char *LabelText(int item)
 		case kLoadState: return "Load game";
 		case kControls:  return "Controls...";
 		case kSettings:  return "Settings...";
+		case kGameLook:  return "Save look for this game";
+		case kCommonLook: return "Use common look";
 		case kRecenter:  return "Recenter screen";
 		case kCloseItem: return "Close";
 		default:         return "";
@@ -255,6 +258,10 @@ std::string ValueText(int item)
 	if (item == kSlot)
 		return std::to_string(g_slot) +
 		       (emu::StateExists(g_slot) ? "  (used)" : "  (empty)");
+	if (item == kGameLook)
+		return g_game_look == 2 ? "saved" : (g_game_look == 0 ? "no game" : "");
+	if (item == kCommonLook)
+		return g_game_look == 1 ? "in use" : "";
 	return std::string();
 }
 
@@ -281,6 +288,16 @@ Action UpdateOptions(int vertical, float horizontal, bool activate)
 	switch (g_selected)
 	{
 		case kRecenter:  return Action::Recenter;
+
+		case kGameLook:
+			if (g_game_look != 0)
+				return Action::SaveGameLook;
+			break;
+
+		case kCommonLook:
+			if (g_game_look == 2)
+				return Action::ForgetGameLook;
+			break;
 		case kCloseItem: Close(); break;
 
 		case kSaveState:
@@ -910,6 +927,13 @@ void DrawNotice(uint16_t *pixels, int width, int height)
 	DrawText(pixels, width, height, x, height / 2 - 5 * kScale, text, kTitle, kScale);
 
 	g_dirty = true;
+}
+
+void SetGameLook(int state)
+{
+	if (state != g_game_look)
+		g_dirty = true;
+	g_game_look = state;
 }
 
 void SetPassthroughAvailable(bool available)

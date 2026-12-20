@@ -11,7 +11,7 @@ namespace menu {
 // What the player asked the menu to do this frame, beyond editing a value.
 enum class Action { None, Recenter, SaveState, LoadState, LoadRom,
                     OpenFolder, UseFolder, GrantStorage, BindingsChanged,
-                    SettingsReset };
+                    SettingsReset, SaveGameLook, ForgetGameLook };
 
 void Toggle();
 
@@ -44,6 +44,9 @@ void SetStorageAccess(bool granted);
 
 // Whether this headset can show the room around the screen.
 void SetPassthroughAvailable(bool available);
+
+// 0 no game loaded, 1 the game uses the common look, 2 it has its own.
+void SetGameLook(int state);
 
 // A short notice shown in front of the screen while the menu is shut, for
 // saving and loading from the pad.
