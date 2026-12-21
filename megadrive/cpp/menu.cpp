@@ -47,7 +47,7 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
             kGameLook, kCommonLook, kRecenter, kCloseItem, kItemCount };
 
 enum SettingItem { kSaveLook, kAutoLook, kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
-                   kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kDepthBlur, kEdgeFade,
+                   kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kScanWidth, kScanDark, kCrtMask, kDepthBlur, kEdgeFade,
                    kPassthrough, kGamma,
                    kDisplayRate, kResolution, kRomFolder, kStorage, kResetDefaults, kSettingsBack, kSettingCount };
 
@@ -97,7 +97,8 @@ int EffectsKey(const vr::ScreenGeometry &screen)
 	       screen.edge_fade * 32 + (screen.passthrough ? 256 : 0) +
 	       screen.sprite_volume * 512 + (screen.line_parallax ? 2048 : 0) +
 	       screen.display_rate * 4096 + screen.resolution * 16384 +
-	       (screen.auto_look ? 65536 : 0);
+	       (screen.auto_look ? 65536 : 0) + screen.scan_width * 131072 +
+	       screen.scan_dark * 524288 + screen.crt_mask * 2097152;
 }
 
 // --- text -------------------------------------------------------------------
@@ -358,6 +359,9 @@ const char *SettingLabel(int item)
 		case kSpriteVolume: return "Sprite volume";
 		case kUpscale:      return "Pixel art filter";
 		case kScreenEffect: return "Screen effect";
+		case kScanWidth:    return "  Scanline width";
+		case kScanDark:     return "  Scanline darkness";
+		case kCrtMask:      return "  CRT mask";
 		case kDepthBlur:    return "Depth blur";
 		case kEdgeFade:     return "Edge fade";
 		case kPassthrough:  return "Room around";
@@ -411,6 +415,21 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 			return kNames[std::clamp(screen.sprite_volume, 0, vr::kSpriteVolumeCount - 1)];
 		}
 		case kUpscale:   return screen.upscale ? std::string("xBR") : std::string("off");
+		case kScanWidth:
+		{
+			static const char *kNames[] = {"Normal", "Thin", "Thinner", "Hairline"};
+			return kNames[std::clamp(screen.scan_width, 0, vr::kScanWidthCount - 1)];
+		}
+		case kScanDark:
+		{
+			static const char *kNames[] = {"Light", "Medium", "Normal", "Strong"};
+			return kNames[std::clamp(screen.scan_dark, 0, vr::kScanDarkCount - 1)];
+		}
+		case kCrtMask:
+		{
+			static const char *kNames[] = {"Soft", "Normal", "Strong"};
+			return kNames[std::clamp(screen.crt_mask, 0, vr::kCrtMaskCount - 1)];
+		}
 		case kScreenEffect:
 		{
 			static const char *kNames[] = {"off", "Scanlines", "CRT"};
@@ -530,6 +549,27 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 					screen.screen_effect =
 						std::clamp(screen.screen_effect + (horizontal > 0.0f ? 1 : -1),
 						           0, vr::kScreenEffectCount - 1);
+				break;
+
+			case kScanWidth:
+				if (!g_mode_held)
+					screen.scan_width =
+						std::clamp(screen.scan_width + (horizontal > 0.0f ? 1 : -1),
+						           0, vr::kScanWidthCount - 1);
+				break;
+
+			case kScanDark:
+				if (!g_mode_held)
+					screen.scan_dark =
+						std::clamp(screen.scan_dark + (horizontal > 0.0f ? 1 : -1),
+						           0, vr::kScanDarkCount - 1);
+				break;
+
+			case kCrtMask:
+				if (!g_mode_held)
+					screen.crt_mask =
+						std::clamp(screen.crt_mask + (horizontal > 0.0f ? 1 : -1),
+						           0, vr::kCrtMaskCount - 1);
 				break;
 
 			case kEdgeFade:

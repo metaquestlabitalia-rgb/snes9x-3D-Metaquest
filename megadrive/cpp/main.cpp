@@ -306,6 +306,12 @@ bool ParseScreenSetting(vr::ScreenGeometry &screen, const std::string &key,
 	else if (key == "screenfx")
 		screen.screen_effect =
 			std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+	else if (key == "scanwidth")
+		screen.scan_width = std::clamp(atoi(value.c_str()), 0, vr::kScanWidthCount - 1);
+	else if (key == "scandark")
+		screen.scan_dark = std::clamp(atoi(value.c_str()), 0, vr::kScanDarkCount - 1);
+	else if (key == "crtmask")
+		screen.crt_mask = std::clamp(atoi(value.c_str()), 0, vr::kCrtMaskCount - 1);
 	else if (key == "autolook")
 		screen.auto_look = atoi(value.c_str()) != 0;
 	else if (key == "resolution")
@@ -378,6 +384,9 @@ void WriteScreenSettings(FILE *file, const vr::ScreenGeometry &screen)
 	fprintf(file, "gamma=%f\n", screen.gamma);
 	fprintf(file, "upscale=%d\n", screen.upscale);
 	fprintf(file, "screenfx=%d\n", screen.screen_effect);
+	fprintf(file, "scanwidth=%d\n", screen.scan_width);
+	fprintf(file, "scandark=%d\n", screen.scan_dark);
+	fprintf(file, "crtmask=%d\n", screen.crt_mask);
 	fprintf(file, "depthblur=%d\n", screen.depth_blur);
 	fprintf(file, "edgefade=%d\n", screen.edge_fade);
 	fprintf(file, "spritevolume=%d\n", screen.sprite_volume);
@@ -1458,10 +1467,10 @@ std::string EyeSignature()
 {
 	const vr::ScreenGeometry &s = g_app.screen;
 	char text[256];
-	snprintf(text, sizeof(text), "%g %g %g %d %d %g %d %d %d %d %d %d",
+	snprintf(text, sizeof(text), "%g %g %g %d %d %g %d %d %d %d %d %d %d %d %d",
 	         s.radius, s.central_angle, s.stereo, s.layer_split ? 1 : 0, s.filter, s.gamma,
 	         s.upscale, s.screen_effect, s.depth_blur, s.edge_fade, s.sprite_volume,
-	         s.line_parallax ? 1 : 0);
+	         s.line_parallax ? 1 : 0, s.scan_width, s.scan_dark, s.crt_mask);
 	return text;
 }
 
@@ -1994,6 +2003,8 @@ void android_main(android_app *app)
 		renderer::SetGamma(g_app.screen.gamma);
 		renderer::SetEffects(g_app.screen.upscale, g_app.screen.screen_effect,
 		                     g_app.screen.depth_blur);
+		renderer::SetScreenGrain(g_app.screen.scan_width, g_app.screen.scan_dark,
+		                         g_app.screen.crt_mask);
 		renderer::SetSpriteVolume(g_app.screen.sprite_volume, g_app.screen.stereo);
 		renderer::SetLineParallax(g_app.screen.line_parallax);
 		renderer::SetEdgeFade(vr::kEdgeFadeWidths[std::clamp(g_app.screen.edge_fade, 0,

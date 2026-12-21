@@ -38,6 +38,9 @@ void SetFilter(int filter);
 //   depth_blur    1: light, 2: strong; far layers softer than near ones
 void SetEffects(int upscale, int screen_effect, int depth_blur);
 
+// Scanline width, scanline darkness and CRT mask strength, as in ScreenGeometry.
+void SetScreenGrain(int scan_width, int scan_dark, int crt_mask);
+
 // Dissolves the picture towards its sides over `width` (a fraction of the
 // screen's width; zero for a hard edge).  The faded part is written as
 // transparency, premultiplied, so the layer has to be submitted with alpha

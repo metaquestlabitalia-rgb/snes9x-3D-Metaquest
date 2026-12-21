@@ -42,6 +42,13 @@ struct ScreenGeometry {
 	// an aperture grille).
 	int screen_effect = 0;
 
+	// The grain of that effect.  Scanline width: 0 as a real set, then ever
+	// thinner dark lines.  Darkness of the lines: 0 light ... 3 strong.  CRT
+	// mask: 0 soft ... 2 strong.
+	int scan_width = 0;
+	int scan_dark = 2;
+	int crt_mask = 1;
+
 	// Softens the far layers more than the near ones: 0 off, 1 light, 2 strong.
 	int depth_blur = 0;
 
@@ -89,6 +96,9 @@ constexpr float kEdgeFadeWidths[] = {0.0f, 0.03f, 0.06f, 0.10f, 0.15f, 0.22f};
 constexpr int kEdgeFadeCount = 6;
 
 constexpr int kScreenEffectCount = 3;
+constexpr int kScanWidthCount = 4;
+constexpr int kScanDarkCount = 4;
+constexpr int kCrtMaskCount = 3;
 constexpr int kDepthBlurCount = 3;
 
 constexpr float kMinGamma = 0.6f;

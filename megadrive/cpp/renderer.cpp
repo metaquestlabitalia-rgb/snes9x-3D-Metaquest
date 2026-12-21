@@ -165,6 +165,16 @@ uniform float uBackdropBlur;
 // Screen effect: 0 none, 1 scanlines, 2 scanlines and aperture grille.
 uniform float uScreenEffect;
 
+// The grain: how thin the dark lines are (0 the original beam, above that
+// a flatter beam with a narrower gap), how much they darken, how much the
+// brightness is lifted to make up for it, and the CRT mask's dim stripes
+// with their own make-up.
+uniform float uScanHalf;
+uniform float uScanDark;
+uniform float uScanGain;
+uniform float uMaskDim;
+uniform float uMaskGain;
+
 // Width of the fade into the surroundings, as a fraction of the screen's
 // width, or zero for a hard edge.
 uniform float uEdgeFade;
@@ -542,20 +552,50 @@ vec3 ScreenEffect(vec3 colour, vec2 base)
     // real one does, so highlights keep their weight.
     float bright = max(max(colour.r, colour.g), colour.b);
     float offset = fract(grid.y) - 0.5;
-    float sigma = mix(0.20, 0.34, bright);
-    float beam = exp(-offset * offset / (2.0 * sigma * sigma));
+    float beam;
+    if (uScanHalf <= 0.0)
+    {
+        float sigma = mix(0.20, 0.34, bright);
+        beam = exp(-offset * offset / (2.0 * sigma * sigma));
+    }
+    else
+    {
+        // A flat-topped beam: lit most of the way, then a short, sharp dark
+        // gap.  Half the line height at half brightness is uScanHalf.
+        // The gap is only a pixel or two on the display, so it is averaged
+        // over the pixel's height; sampled once it would come and go between
+        // lines and show as stray black stripes.
+        // Never a gap under about two display pixels: finer than that, it
+        // lands sometimes in one pixel and sometimes across two, and beats
+        // into a pattern of darker lines.
+        float half_width = min(uScanHalf * mix(0.94, 1.06, bright),
+                               0.5 - 0.9 * gGridScale.y);
+        half_width = max(half_width, 0.30);
+        float w = half_width / 0.9407;   // ln(2) ^ (1/6)
+        beam = 0.0;
+        for (int i = 0; i < 4; i++)
+        {
+            float o = fract(grid.y + gGridScale.y * (float(i) - 1.5) * 0.3) - 0.5;
+            float x = abs(o) / w;
+            float x2 = x * x;
+            beam += 0.25 * exp(-x2 * x2 * x2);
+        }
+        // Between lines it goes as dark as the original beam does, no
+        // darker: thinner, not blacker.
+        beam = mix(0.18, 1.0, beam);
+    }
     float visible = clamp(1.0 / gGridScale.y / 3.0 - 0.5, 0.0, 1.0);
-    colour *= mix(1.0, beam * 1.30, 0.75 * visible);
+    colour *= mix(1.0, beam * uScanGain, uScanDark * visible);
 
     if (uScreenEffect > 1.5)
     {
         // Three phosphor stripes to each source pixel.
         float stripe = fract(grid.x) * 3.0;
-        vec3 mask = vec3(stripe < 1.0 ? 1.0 : 0.8,
-                         stripe >= 1.0 && stripe < 2.0 ? 1.0 : 0.8,
-                         stripe >= 2.0 ? 1.0 : 0.8);
+        vec3 mask = vec3(stripe < 1.0 ? 1.0 : uMaskDim,
+                         stripe >= 1.0 && stripe < 2.0 ? 1.0 : uMaskDim,
+                         stripe >= 2.0 ? 1.0 : uMaskDim);
         float fine = clamp(1.0 / (gGridScale.x * 3.0) / 1.5 - 0.5, 0.0, 1.0);
-        colour *= mix(vec3(1.0), mask * 1.15, fine);
+        colour *= mix(vec3(1.0), mask * uMaskGain, fine);
     }
 
     return clamp(colour, 0.0, 1.0);
@@ -1368,6 +1408,49 @@ void SetEffects(int upscale, int screen_effect, int depth_blur)
 	g_depth_blur = depth_blur;
 }
 
+namespace {
+
+int g_scan_width = 0;
+int g_scan_dark = 2;
+int g_crt_mask = 1;
+
+// Half-widths of the lit part of each line, for the thinner settings.
+constexpr float kScanHalves[] = {0.0f, 0.37f, 0.41f, 0.44f};
+constexpr float kScanDarks[] = {0.35f, 0.55f, 0.75f, 0.90f};
+constexpr float kMaskDims[] = {0.90f, 0.80f, 0.65f};
+
+// Average brightness of one line of beam, at middling brightness, so the
+// thinner settings can be lifted by just as much as the original one was.
+float BeamAverage(float half_width)
+{
+	double sum = 0.0;
+	constexpr int kSteps = 400;
+	for (int step = 0; step < kSteps; step++)
+	{
+		const double offset = (step + 0.5) / kSteps - 0.5;
+		if (half_width <= 0.0f)
+		{
+			const double sigma = 0.27;
+			sum += std::exp(-offset * offset / (2.0 * sigma * sigma));
+		}
+		else
+		{
+			const double x = std::fabs(offset) / (half_width / 0.9407);
+			sum += 0.18 + 0.82 * std::exp(-std::pow(x, 6.0));
+		}
+	}
+	return static_cast<float>(sum / kSteps);
+}
+
+} // namespace
+
+void SetScreenGrain(int scan_width, int scan_dark, int crt_mask)
+{
+	g_scan_width = std::clamp(scan_width, 0, 3);
+	g_scan_dark = std::clamp(scan_dark, 0, 3);
+	g_crt_mask = std::clamp(crt_mask, 0, 2);
+}
+
 void SetFilter(int filter)
 {
 	g_filter = filter;
@@ -1536,6 +1619,25 @@ void DrawEye(GLuint color_texture, int width, int height, float shift)
 	glUniform1f(glGetUniformLocation(g_program, "uPuffLayer"), static_cast<float>(kSpriteLayer));
 	glUniform1f(glGetUniformLocation(g_program, "uScreenEffect"),
 	            static_cast<float>(g_screen_effect));
+	{
+		// Worked out once per setting: the original beam was lifted by 1.30.
+		static float gains[4] = {};
+		if (gains[0] == 0.0f)
+		{
+			const float original = BeamAverage(0.0f);
+			for (int level = 0; level < 4; level++)
+				gains[level] = 1.30f * original / BeamAverage(kScanHalves[level]);
+		}
+		const float dim = kMaskDims[g_crt_mask];
+		glUniform1f(glGetUniformLocation(g_program, "uScanHalf"), kScanHalves[g_scan_width]);
+		glUniform1f(glGetUniformLocation(g_program, "uScanDark"), kScanDarks[g_scan_dark]);
+		glUniform1f(glGetUniformLocation(g_program, "uScanGain"), gains[g_scan_width]);
+		glUniform1f(glGetUniformLocation(g_program, "uMaskDim"), dim);
+		// The original 0.8 stripes were lifted by 1.15; the others keep the
+		// same overall brightness.
+		glUniform1f(glGetUniformLocation(g_program, "uMaskGain"),
+		            1.15f * (1.0f + 2.0f * 0.8f) / (1.0f + 2.0f * dim));
+	}
 	glUniform2f(glGetUniformLocation(g_program, "uScanGrid"),
 	            static_cast<float>(g_frame_width > 400 ? g_frame_width / 2 : g_frame_width),
 	            static_cast<float>(g_frame_height > 300 ? g_frame_height / 2 : g_frame_height));
