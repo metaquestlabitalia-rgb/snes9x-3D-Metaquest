@@ -115,4 +115,24 @@ bool AcquireFrame(Frame &out, uint64_t since);
 
 void SetButton(Button button, bool pressed);
 
+// --- automatic look ----------------------------------------------------------
+//
+// When a game is loaded, its attract demo is run ahead, fast and unseen, to
+// see what it does on screen; the result suggests a look.  Kept per ROM, so
+// it is only worked out the first time.  Cores without it never publish one.
+struct AutoLook {
+	std::string rom;          // the ROM it is for
+	bool few_layers = false;  // only one or two planes in real use
+	bool line_scroll = false; // bands of lines scrolling at their own speeds
+	int sprite_volume = 0;    // 0 small sprites ... 2 big ones
+	std::string summary;      // a few words for the notice
+};
+
+// Goes up by one whenever a new result is ready.
+uint64_t AutoLookSerial();
+AutoLook LastAutoLook();
+
+// True while a demo is being run ahead.
+bool Analyzing();
+
 } // namespace emu

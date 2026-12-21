@@ -230,6 +230,12 @@ struct App {
 	vr::ScreenGeometry common_screen;
 	vr::ScreenGeometry common_at_load;   // the common look when this game started
 	bool game_look_active = false;
+
+	// A look suggested from the game's demo, on screen in place of the
+	// common one until another game is loaded.
+	bool auto_active = false;
+	uint64_t auto_serial = 0;
+	bool was_analyzing = false;
 };
 
 App g_app;
@@ -300,6 +306,8 @@ bool ParseScreenSetting(vr::ScreenGeometry &screen, const std::string &key,
 	else if (key == "screenfx")
 		screen.screen_effect =
 			std::clamp(atoi(value.c_str()), 0, vr::kScreenEffectCount - 1);
+	else if (key == "autolook")
+		screen.auto_look = atoi(value.c_str()) != 0;
 	else if (key == "resolution")
 		screen.resolution = std::clamp(atoi(value.c_str()), 0, vr::kResolutionCount - 1);
 	else if (key == "displayrate")
@@ -376,6 +384,7 @@ void WriteScreenSettings(FILE *file, const vr::ScreenGeometry &screen)
 	fprintf(file, "lineparallax=%d\n", screen.line_parallax ? 1 : 0);
 	fprintf(file, "displayrate=%d\n", screen.display_rate);
 	fprintf(file, "resolution=%d\n", screen.resolution);
+	fprintf(file, "autolook=%d\n", screen.auto_look ? 1 : 0);
 	fprintf(file, "passthrough=%d\n", screen.passthrough ? 1 : 0);
 }
 
@@ -430,6 +439,7 @@ void SaveGameLook()
 	if (!g_app.game_look_active)
 		g_app.common_screen = g_app.common_at_load;
 	g_app.game_look_active = true;
+	g_app.auto_active = false;
 	SaveScreenConfig();
 	LOGI("look saved for %s", g_app.current_rom.c_str());
 }
@@ -439,10 +449,34 @@ void ForgetGameLook()
 	if (g_app.current_rom.empty())
 		return;
 	remove(GameLookPath(g_app.current_rom).c_str());
-	if (g_app.game_look_active)
+	if (g_app.game_look_active || g_app.auto_active)
 		g_app.screen = g_app.common_screen;
 	g_app.game_look_active = false;
+	g_app.auto_active = false;
 	g_app.common_at_load = g_app.common_screen;
+}
+
+// The demo's suggestion, laid over the common look: only what it can tell
+// from the demo changes, the rest stays as the player set it.
+void ApplyAutoLook(const emu::AutoLook &look)
+{
+	if (look.rom != g_app.current_rom || g_app.game_look_active ||
+	    !g_app.common_at_load.auto_look)
+		return;
+
+	vr::ScreenGeometry screen = g_app.common_at_load;
+
+	// With only a plane or two to work with, they are set further apart so
+	// the depth still shows.
+	if (look.few_layers)
+		screen.stereo = std::min(screen.stereo * 1.5f, vr::kMaxStereo);
+	screen.line_parallax = look.line_scroll;
+	screen.sprite_volume = std::clamp(look.sprite_volume, 0, vr::kSpriteVolumeCount - 1);
+
+	g_app.screen = screen;
+	g_app.auto_active = true;
+	menu::ShowNotice("Auto look: " + look.summary);
+	LOGI("auto look applied: %s", look.summary.c_str());
 }
 
 // A new game: its own look if it has one, otherwise the common one.
@@ -450,7 +484,11 @@ void ApplyLookFor(const std::string &rom)
 {
 	g_app.current_rom = rom;
 
-	vr::ScreenGeometry look = g_app.game_look_active ? g_app.common_screen : g_app.screen;
+	vr::ScreenGeometry look = g_app.game_look_active || g_app.auto_active
+		? g_app.common_screen : g_app.screen;
+	if (g_app.auto_active && !g_app.game_look_active)
+		g_app.screen = g_app.common_screen;
+	g_app.auto_active = false;
 	if (LoadGameLook(rom, look))
 	{
 		if (!g_app.game_look_active)
@@ -476,7 +514,8 @@ void SaveScreenConfig()
 
 	// With a game's own look in use, the common one is what was in use
 	// before it, not what is on screen now.
-	WriteScreenSettings(file, g_app.game_look_active ? g_app.common_screen : g_app.screen);
+	WriteScreenSettings(file, g_app.game_look_active || g_app.auto_active
+	                              ? g_app.common_screen : g_app.screen);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
 	fclose(file);
@@ -1890,8 +1929,29 @@ void android_main(android_app *app)
 		menu::TickNotice(delta_seconds);
 
 		// Without a game's own look, what is changed is the common look.
-		if (!g_app.game_look_active)
+		if (!g_app.game_look_active && !g_app.auto_active)
 			g_app.common_screen = g_app.screen;
+
+		// Auto look switched off while in use: back to the common look.
+		if (g_app.auto_active && !g_app.screen.auto_look)
+		{
+			g_app.common_screen.auto_look = false;
+			g_app.screen = g_app.common_screen;
+			g_app.auto_active = false;
+		}
+
+		if (emu::Analyzing() != g_app.was_analyzing)
+		{
+			g_app.was_analyzing = emu::Analyzing();
+			if (g_app.was_analyzing)
+				menu::ShowNotice("Watching the demo...");
+		}
+
+		if (emu::AutoLookSerial() != g_app.auto_serial)
+		{
+			g_app.auto_serial = emu::AutoLookSerial();
+			ApplyAutoLook(emu::LastAutoLook());
+		}
 		menu::SetGameLook(g_app.current_rom.empty() ? 0 : (g_app.game_look_active ? 2 : 1));
 
 		if (controls.quick_save || controls.quick_load)

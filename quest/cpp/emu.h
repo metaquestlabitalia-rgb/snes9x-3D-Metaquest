@@ -118,4 +118,18 @@ bool AcquireFrame(Frame &out, uint64_t since);
 
 void SetButton(Button button, bool pressed);
 
+// Automatic look from the attract demo.  Only the Mega Drive core works one
+// out; here nothing is ever published.
+struct AutoLook {
+	std::string rom;
+	bool few_layers = false;
+	bool line_scroll = false;
+	int sprite_volume = 0;
+	std::string summary;
+};
+
+uint64_t AutoLookSerial();
+AutoLook LastAutoLook();
+bool Analyzing();
+
 } // namespace emu

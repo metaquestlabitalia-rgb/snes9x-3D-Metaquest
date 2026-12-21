@@ -46,7 +46,7 @@ constexpr uint16_t kTitle     = 0xFD20;
 enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
             kGameLook, kCommonLook, kRecenter, kCloseItem, kItemCount };
 
-enum SettingItem { kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
+enum SettingItem { kSaveLook, kAutoLook, kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
                    kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kDepthBlur, kEdgeFade,
                    kPassthrough, kGamma,
                    kDisplayRate, kResolution, kRomFolder, kStorage, kResetDefaults, kSettingsBack, kSettingCount };
@@ -59,6 +59,7 @@ Page g_page = Page::Options;
 
 int g_selected = 0;
 int g_setting_selected = 0;
+int g_setting_scroll = 0;
 int g_control_selected = 0;
 int g_slot = 0;
 float g_message_timer = 0.0f;
@@ -95,7 +96,8 @@ int EffectsKey(const vr::ScreenGeometry &screen)
 	return screen.upscale + screen.screen_effect * 2 + screen.depth_blur * 8 +
 	       screen.edge_fade * 32 + (screen.passthrough ? 256 : 0) +
 	       screen.sprite_volume * 512 + (screen.line_parallax ? 2048 : 0) +
-	       screen.display_rate * 4096 + screen.resolution * 16384;
+	       screen.display_rate * 4096 + screen.resolution * 16384 +
+	       (screen.auto_look ? 65536 : 0);
 }
 
 // --- text -------------------------------------------------------------------
@@ -350,6 +352,8 @@ const char *SettingLabel(int item)
 		case kStereo:       return "Stereo depth";
 		case kDepthMode:    return "Depth mode";
 		case kSmoothing:    return "Smoothing";
+		case kSaveLook:     return "Save look for this game";
+		case kAutoLook:     return "Auto look (from demo)";
 		case kLineParallax: return "Line parallax";
 		case kSpriteVolume: return "Sprite volume";
 		case kUpscale:      return "Pixel art filter";
@@ -396,6 +400,10 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 			                                              vr::kDisplayRateCount - 1)];
 			return rate == 0 ? std::string("Auto") : Format("%.0f Hz", static_cast<float>(rate));
 		}
+		case kSaveLook:
+			return g_game_look == 2 ? std::string("saved")
+			     : (g_game_look == 0 ? std::string("no game") : std::string());
+		case kAutoLook: return screen.auto_look ? std::string("on") : std::string("off");
 		case kLineParallax: return screen.line_parallax ? std::string("on") : std::string("off");
 		case kSpriteVolume:
 		{
@@ -500,6 +508,11 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 					screen.line_parallax = horizontal > 0.0f;
 				break;
 
+			case kAutoLook:
+				if (!g_mode_held)
+					screen.auto_look = horizontal > 0.0f;
+				break;
+
 			case kSpriteVolume:
 				if (!g_mode_held)
 					screen.sprite_volume =
@@ -557,6 +570,11 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 		case kStorage:
 			return Action::GrantStorage;
 
+		case kSaveLook:
+			if (g_game_look != 0)
+				return Action::SaveGameLook;
+			break;
+
 		case kResetDefaults:
 			// Every picture setting back to how it ships.  The ROM folder and
 			// the controls are left alone: they are not about the picture.
@@ -580,14 +598,32 @@ void DrawSettings(const vr::ScreenGeometry &screen, uint16_t *pixels,
 {
 	DrawHeader(pixels, width, height, "SETTINGS");
 
-	// Longer than the main page, so a size smaller to fit above the footer.
-	constexpr int kSettingRowHeight = 42;
+	// More settings than fit, so the list scrolls to keep the selected one
+	// in view, with marks where there is more above or below.
+	constexpr int kSettingRowHeight = 54;
 	constexpr int kSettingScale = 3;
+	const int visible = std::max(1, (height - 60 - kOptionFirstRow - 40) / kSettingRowHeight);
 
-	for (int item = 0; item < kSettingCount; item++)
-		DrawRow(pixels, width, height, kOptionFirstRow + item * kSettingRowHeight,
+	if (g_setting_selected < g_setting_scroll)
+		g_setting_scroll = g_setting_selected;
+	if (g_setting_selected >= g_setting_scroll + visible)
+		g_setting_scroll = g_setting_selected - visible + 1;
+	g_setting_scroll = std::clamp(g_setting_scroll, 0, std::max(0, kSettingCount - visible));
+
+	for (int row = 0; row < visible && g_setting_scroll + row < kSettingCount; row++)
+	{
+		const int item = g_setting_scroll + row;
+		DrawRow(pixels, width, height, kOptionFirstRow + row * kSettingRowHeight,
 		        item == g_setting_selected, SettingLabel(item),
 		        SettingValue(screen, item), kSettingScale);
+	}
+
+	if (g_setting_scroll > 0)
+		DrawText(pixels, width, height, width - kMarginX - TextWidth("more ^", 2),
+		         kOptionFirstRow - 34, "more ^", kDimText, 2);
+	if (g_setting_scroll + visible < kSettingCount)
+		DrawText(pixels, width, height, width - kMarginX - TextWidth("more v", 2),
+		         kOptionFirstRow + visible * kSettingRowHeight - 6, "more v", kDimText, 2);
 }
 
 // --- controls page ------------------------------------------------------------

@@ -67,6 +67,10 @@ struct ScreenGeometry {
 	int display_rate = 0;
 
 	int resolution = 0;
+
+	// Let the demo a game plays by itself suggest a look for it, when it has
+	// none of its own saved.
+	bool auto_look = true;
 };
 
 constexpr int kDisplayRates[] = {0, 72, 90, 120};

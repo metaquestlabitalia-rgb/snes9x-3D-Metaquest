@@ -12,6 +12,7 @@ extern "C" {
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -170,6 +171,7 @@ void LoadSram()
 }
 
 void ResetParallax();
+void AnalyzeDemo(const std::string &rom);
 
 // Mega Drive games often add up their own ROM at boot and compare the total
 // with the checksum in the header, showing a solid red screen if it does not
@@ -295,7 +297,10 @@ void ServiceRomRequest()
 	const size_t slash = path.rfind('/');
 	const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
 
-	SetStateMessage(LoadGame(path) ? "Loaded " + name : "Could not load " + name);
+	const bool loaded = LoadGame(path);
+	SetStateMessage(loaded ? "Loaded " + name : "Could not load " + name);
+	if (loaded)
+		AnalyzeDemo(path);
 }
 
 void ServiceStateRequests()
@@ -424,6 +429,182 @@ void FillParallax(Buffer &buf, int height)
 			row[line * 2 + 1] = static_cast<uint8_t>(estimate.confidence * 255.0f + 0.5f);
 		}
 	}
+}
+
+// --- automatic look -----------------------------------------------------------
+
+std::mutex g_auto_mutex;
+AutoLook g_auto_look;
+std::atomic<uint64_t> g_auto_serial{0};
+std::atomic<bool> g_analyzing{false};
+
+std::string AutoLookPath(const std::string &rom)
+{
+	return g_base_dir + "/looks/" + RomStem(rom) + ".auto";
+}
+
+void PublishAutoLook(const AutoLook &look)
+{
+	std::lock_guard<std::mutex> lock(g_auto_mutex);
+	g_auto_look = look;
+	g_auto_serial.fetch_add(1);
+}
+
+bool LoadCachedAutoLook(const std::string &rom, AutoLook &look)
+{
+	FILE *file = fopen(AutoLookPath(rom).c_str(), "r");
+	if (!file)
+		return false;
+
+	int few = 0, bands = 0, sprites = 0;
+	char summary[256] = "";
+	const int read = fscanf(file, "%d %d %d %255[^\n]", &few, &bands, &sprites, summary);
+	fclose(file);
+	if (read < 3)
+		return false;
+
+	look.rom = rom;
+	look.few_layers = few != 0;
+	look.line_scroll = bands != 0;
+	look.sprite_volume = std::clamp(sprites, 0, 2);
+	look.summary = summary;
+	return true;
+}
+
+void SaveCachedAutoLook(const AutoLook &look)
+{
+	mkdir((g_base_dir + "/looks").c_str(), 0775);
+	if (FILE *file = fopen(AutoLookPath(look.rom).c_str(), "w"))
+	{
+		fprintf(file, "%d %d %d %s\n", look.few_layers ? 1 : 0, look.line_scroll ? 1 : 0,
+		        look.sprite_volume, look.summary.c_str());
+		fclose(file);
+	}
+}
+
+// Runs the game ahead with nobody at the controls: past the logos and the
+// title, into the attract demo that almost every Mega Drive game plays by
+// itself.  Nothing is shown or heard, and the game is put back exactly where
+// it was afterwards.
+void AnalyzeDemo(const std::string &rom)
+{
+	AutoLook look;
+	if (LoadCachedAutoLook(rom, look))
+	{
+		PublishAutoLook(look);
+		return;
+	}
+
+	if (system_hw != SYSTEM_MD)
+		return;
+
+	g_analyzing.store(true);
+
+	std::vector<uint8_t> saved(STATE_SIZE);
+	const int saved_size = state_save(saved.data());
+
+	// Scratch pictures, so nothing reaches the screen.
+	static std::vector<uint16_t> pixels(kMaxW * kMaxH);
+	static std::vector<uint16_t> layer_pixels[VR_LAYER_COUNT];
+	static std::vector<uint8_t> layer_cover[VR_LAYER_COUNT];
+	static std::vector<uint8_t> depth(kMaxW * kMaxH);
+	for (int layer = 0; layer < VR_LAYER_COUNT; layer++)
+	{
+		layer_pixels[layer].resize(kMaxW * kMaxH);
+		layer_cover[layer].resize(kMaxW * kMaxH);
+		vr_layers.rgb[layer] = layer_pixels[layer].data();
+		vr_layers.cover[layer] = layer_cover[layer].data();
+	}
+	bitmap.data = reinterpret_cast<uint8 *>(pixels.data());
+	bitmap.pitch = kMaxW * sizeof(uint16_t);
+	vr_layers.enabled = 1;
+	vr_layers.pitch = kMaxW;
+	vr_layers.max_lines = kMaxH;
+	vr_layers.depth = depth.data();
+
+	// About a minute of game, or eight seconds of real time, whichever ends
+	// first.  The opening seconds are logos and are not counted.
+	constexpr int kFrames = 60 * 60;
+	constexpr int kSkip = 60 * 4;
+	const auto started = std::chrono::steady_clock::now();
+
+	double plane_share[VR_LAYER_COUNT] = {};
+	int counted = 0, banded = 0, frames = 0;
+	static int16_t samples[4096 * 2];
+
+	for (int frame = 0; frame < kFrames; frame++, frames++)
+	{
+		vr_layers.frame_ok = 1;
+		memset(vr_layers.used, 0, sizeof(vr_layers.used));
+		system_frame_gen(0);
+		audio_update(samples);   // drained and thrown away
+
+		if ((frame & 63) == 0 &&
+		    std::chrono::steady_clock::now() - started > std::chrono::seconds(8))
+			break;
+
+		const int width = std::min(bitmap.viewport.w, kMaxW);
+		const int height = std::min(bitmap.viewport.h, kMaxH);
+		if (frame < kSkip || !vr_layers.frame_ok || width <= 0 || height <= 0 ||
+		    !(reg[1] & 0x40))
+			continue;
+
+		const double area = static_cast<double>(width) * height;
+		int drawn = 0;
+		for (int layer = 0; layer < VR_LAYER_COUNT; layer++)
+			drawn += vr_layers.used[layer];
+		if (drawn < area * 0.2)
+			continue;   // a mostly empty screen says nothing
+
+		for (int layer = 0; layer < VR_LAYER_COUNT; layer++)
+			plane_share[layer] += vr_layers.used[layer] / area;
+		counted++;
+
+		// Bands: Plane B scrolled by several different amounts down the
+		// screen.
+		int changes = 0;
+		for (int line = 1; line < std::min(height, VR_MAX_LINES); line++)
+			if (vr_layers.scroll_b[line] != vr_layers.scroll_b[line - 1])
+				changes++;
+		if (changes >= 4)
+			banded++;
+	}
+
+	if (saved_size > 0)
+		state_load(saved.data());
+
+	const double seconds = std::chrono::duration<double>(
+		std::chrono::steady_clock::now() - started).count();
+
+	look.rom = rom;
+	if (counted > 30)
+	{
+		for (double &share : plane_share)
+			share /= counted;
+
+		const double b = plane_share[VR_LAYER_B];
+		const double a = plane_share[VR_LAYER_A];
+		const double sprites = plane_share[VR_LAYER_SPRITES];
+
+		look.few_layers = b < 0.05 || a < 0.05;
+		look.line_scroll = banded > counted / 5;
+		look.sprite_volume = sprites > 0.06 ? 2 : (sprites > 0.015 ? 1 : 0);
+
+		look.summary = std::string(look.few_layers ? "few layers" : "many layers") +
+		               (look.line_scroll ? ", parallax bands" : "") +
+		               (look.sprite_volume == 2 ? ", big sprites"
+		                : look.sprite_volume == 1 ? ", sprites" : ", small sprites");
+		LOGI("auto look for %s after %d frames in %.1f s: B %.2f A %.2f S %.2f, "
+		     "bands %d/%d -> %s", rom.c_str(), frames, seconds, b, a, sprites, banded,
+		     counted, look.summary.c_str());
+		SaveCachedAutoLook(look);
+		PublishAutoLook(look);
+	}
+	else
+		LOGI("auto look for %s: the demo showed too little (%d frames in %.1f s)",
+		     rom.c_str(), counted, seconds);
+
+	g_analyzing.store(false);
 }
 
 // Points the core at the buffer this frame is going into.
@@ -708,6 +889,16 @@ void RequestLoadRom(const std::string &path)
 void RequestSaveState(int slot) { g_save_request.store(slot); }
 void RequestLoadState(int slot) { g_load_request.store(slot); }
 
+uint64_t AutoLookSerial() { return g_auto_serial.load(); }
+
+AutoLook LastAutoLook()
+{
+	std::lock_guard<std::mutex> lock(g_auto_mutex);
+	return g_auto_look;
+}
+
+bool Analyzing() { return g_analyzing.load(); }
+
 bool StateExists(int slot)
 {
 	return g_has_game.load() && access(SlotPath(slot).c_str(), F_OK) == 0;
@@ -744,7 +935,8 @@ uint32_t PadState() { return g_pad.load(); }
 // Called by the core once per frame to read the controllers.
 extern "C" int vr_osd_input_update(void)
 {
-	input.pad[0] = static_cast<uint16>(emu::PadState());
+	// Nobody plays while a demo is run ahead.
+	input.pad[0] = emu::Analyzing() ? 0 : static_cast<uint16>(emu::PadState());
 	return 1;
 }
 
