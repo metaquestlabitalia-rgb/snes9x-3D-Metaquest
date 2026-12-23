@@ -17,7 +17,7 @@ int Height();
 constexpr float kDuration = 4.5f;
 
 // Draws the title as it looks `seconds` after it started, into `rgba`
-// (Width() x Height(), premultiplied alpha).  False once it is over.
+// (Width() x Height(), premultiplied alpha, bottom row first).  False once it is over.
 bool Compose(float seconds, uint8_t *rgba);
 
 // The sound that goes with it: interleaved stereo at 48 kHz.

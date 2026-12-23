@@ -60,7 +60,8 @@ bool Compose(float seconds, uint8_t *rgba)
 
 	for (int y = 0; y < kLogoHeight; y++)
 	{
-		uint8_t *dest = rgba + static_cast<size_t>(y) * kLogoWidth * 4;
+		// Bottom row first: OpenXR takes GL images that way up.
+		uint8_t *dest = rgba + static_cast<size_t>(kLogoHeight - 1 - y) * kLogoWidth * 4;
 		const bool is_title = y < kLogoSplitRow;
 		const int scale = is_title ? title_a : subtitle_a;
 
