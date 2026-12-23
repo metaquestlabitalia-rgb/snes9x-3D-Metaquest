@@ -58,7 +58,7 @@ struct ScreenGeometry {
 
 	// The player's own room around the screen, seen through the headset's
 	// cameras, instead of the dark surround.
-	bool passthrough = false;
+	bool passthrough = true;
 
 	// Gives the sprites some volume: each one bulges towards the player,
 	// most in the middle and not at all at its outline.  0 off, then more.

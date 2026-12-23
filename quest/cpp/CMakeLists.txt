@@ -45,7 +45,7 @@ target_compile_options(snes9x_core PRIVATE
 
 # --- VR frontend ------------------------------------------------------------
 add_library(snes9xvr SHARED
-    main.cpp renderer.cpp emu.cpp audio.cpp input.cpp menu.cpp port_glue.cpp)
+    main.cpp renderer.cpp emu.cpp audio.cpp input.cpp menu.cpp splash.cpp port_glue.cpp)
 target_include_directories(snes9xvr PRIVATE "${OPENXR_DIR}/include")
 if(NOT DEFINED SNES9X_VR_VERSION)
     set(SNES9X_VR_VERSION "dev")

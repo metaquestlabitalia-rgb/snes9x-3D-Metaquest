@@ -3,6 +3,7 @@
 
 #include <aaudio/AAudio.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
@@ -25,6 +26,10 @@ std::condition_variable g_wake;
 std::atomic<bool> g_shutdown{false};
 
 AAudioStream *g_stream = nullptr;
+
+// The one-shot sound: written once before g_once_pos is set, then only read.
+std::vector<int16_t> g_once;
+std::atomic<int> g_once_pos{-1};
 int16_t g_last_sample[kChannels] = {0, 0};
 
 int Available()
@@ -53,6 +58,18 @@ aaudio_data_callback_result_t DataCallback(AAudioStream *, void *,
 	// Underrun: hold the last sample instead of clicking to silence.
 	for (int i = copy; i < wanted; i++)
 		dest[i] = g_last_sample[i % kChannels];
+
+	const int once = g_once_pos.load(std::memory_order_acquire);
+	if (once >= 0 && once < static_cast<int>(g_once.size()))
+	{
+		const int count = std::min(wanted, static_cast<int>(g_once.size()) - once);
+		for (int i = 0; i < count; i++)
+		{
+			const int sum = dest[i] + g_once[once + i];
+			dest[i] = static_cast<int16_t>(sum > 32767 ? 32767 : (sum < -32768 ? -32768 : sum));
+		}
+		g_once_pos.store(once + count, std::memory_order_release);
+	}
 
 	g_wake.notify_one();
 	return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -129,6 +146,14 @@ void Push(const int16_t *samples, int count)
 		g_ring[(write + i) & kRingMask] = samples[i];
 
 	g_write.store(write + count, std::memory_order_release);
+}
+
+void PlayOnce(std::vector<int16_t> samples)
+{
+	if (g_once_pos.load() >= 0)
+		return;
+	g_once = std::move(samples);
+	g_once_pos.store(0, std::memory_order_release);
 }
 
 void WaitForRoom()

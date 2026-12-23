@@ -55,7 +55,7 @@ target_compile_options(genplus_core PRIVATE
 
 # --- VR frontend ------------------------------------------------------------
 add_library(megadrivevr SHARED
-    main.cpp renderer.cpp emu.cpp audio.cpp input.cpp menu.cpp)
+    main.cpp renderer.cpp emu.cpp audio.cpp input.cpp menu.cpp splash.cpp)
 target_include_directories(megadrivevr PRIVATE "${OPENXR_DIR}/include")
 if(NOT DEFINED MD3D_VERSION)
     set(MD3D_VERSION "dev")

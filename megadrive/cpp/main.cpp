@@ -12,6 +12,9 @@
 #include "input.h"
 #include "log.h"
 #include "menu.h"
+#include "splash.h"
+
+#include <chrono>
 #include "renderer.h"
 #include "screen.h"
 
@@ -167,6 +170,15 @@ struct App {
 	int eyes_ready = 0;              // eyes holding a current image
 	std::string eye_signature;       // the settings they were drawn with
 	bool menu_image_ready = false;
+
+	// The opening title.
+	XrSwapchain splash_swapchain = XR_NULL_HANDLE;
+	std::vector<XrSwapchainImageOpenGLESKHR> splash_images;
+	std::vector<uint8_t> splash_pixels;
+	std::vector<int16_t> splash_sound;
+	bool splash_done = false;
+	bool splash_started = false;
+	std::chrono::steady_clock::time_point splash_start;
 	int backdrop_state = -1;         // -1 never drawn, 0 opaque, 1 clear
 	int64_t swapchain_format = 0;
 	int resolution_made = 0;
@@ -325,7 +337,7 @@ bool ParseScreenSetting(vr::ScreenGeometry &screen, const std::string &key,
 			std::clamp(atoi(value.c_str()), 0, vr::kSpriteVolumeCount - 1);
 	else if (key == "edgefade")
 		screen.edge_fade = std::clamp(atoi(value.c_str()), 0, vr::kEdgeFadeCount - 1);
-	else if (key == "passthrough")
+	else if (key == "room")
 		screen.passthrough = atoi(value.c_str()) != 0;
 	else if (key == "depthblur")
 		screen.depth_blur =
@@ -394,7 +406,7 @@ void WriteScreenSettings(FILE *file, const vr::ScreenGeometry &screen)
 	fprintf(file, "displayrate=%d\n", screen.display_rate);
 	fprintf(file, "resolution=%d\n", screen.resolution);
 	fprintf(file, "autolook=%d\n", screen.auto_look ? 1 : 0);
-	fprintf(file, "passthrough=%d\n", screen.passthrough ? 1 : 0);
+	fprintf(file, "room=%d\n", screen.passthrough ? 1 : 0);
 }
 
 void SaveScreenConfig();
@@ -904,6 +916,30 @@ bool InitSwapchain()
 	xrEnumerateSwapchainImages(
 		g_app.menu_swapchain, menu_count, &menu_count,
 		reinterpret_cast<XrSwapchainImageBaseHeader *>(g_app.menu_images.data()));
+
+	// The opening title.  Without it the app simply starts.
+	g_app.splash_done = true;
+	if (splash::Load())
+	{
+		XrSwapchainCreateInfo splash_create = menu_create;
+		splash_create.width = splash::Width();
+		splash_create.height = splash::Height();
+		if (XR_SUCCEEDED(xrCreateSwapchain(g_app.session, &splash_create,
+		                                   &g_app.splash_swapchain)))
+		{
+			uint32_t splash_count = 0;
+			xrEnumerateSwapchainImages(g_app.splash_swapchain, 0, &splash_count, nullptr);
+			g_app.splash_images.resize(splash_count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+			xrEnumerateSwapchainImages(
+				g_app.splash_swapchain, splash_count, &splash_count,
+				reinterpret_cast<XrSwapchainImageBaseHeader *>(g_app.splash_images.data()));
+			g_app.splash_pixels.resize(static_cast<size_t>(splash::Width()) * splash::Height() * 4);
+			g_app.splash_sound = splash::MakeSound();
+			g_app.splash_done = false;
+		}
+		else
+			LOGW("xr: no swapchain for the opening title");
+	}
 
 	return true;
 }
@@ -1537,8 +1573,36 @@ int RenderFrame()
 	return eyes;
 }
 
+// Draws the opening title as it is `seconds` in.  False once it is over.
+bool RenderSplash(float seconds)
+{
+	if (g_app.splash_done)
+		return false;
+	if (!splash::Compose(seconds, g_app.splash_pixels.data()))
+	{
+		g_app.splash_done = true;
+		return false;
+	}
+
+	uint32_t index = 0;
+	if (XR_FAILED(xrAcquireSwapchainImage(g_app.splash_swapchain, nullptr, &index)))
+		return false;
+	XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+	wait.timeout = XR_INFINITE_DURATION;
+	if (XR_FAILED(xrWaitSwapchainImage(g_app.splash_swapchain, &wait)))
+		return false;
+
+	glBindTexture(GL_TEXTURE_2D, g_app.splash_images[index].image);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, splash::Width(), splash::Height(), GL_RGBA,
+	                GL_UNSIGNED_BYTE, g_app.splash_pixels.data());
+	glBindTexture(GL_TEXTURE_2D, 0);
+	xrReleaseSwapchainImage(g_app.splash_swapchain, nullptr);
+	return true;
+}
+
 void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
-                 bool have_menu)
+                 bool have_menu, bool have_splash = false)
 {
 	XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
 	projection.layerFlags =
@@ -1554,7 +1618,7 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
 
 	const XrEyeVisibility visibility[2] = {XR_EYE_VISIBILITY_LEFT, XR_EYE_VISIBILITY_RIGHT};
 
-	const XrCompositionLayerBaseHeader *layers[6];
+	const XrCompositionLayerBaseHeader *layers[7];
 	uint32_t layer_count = 0;
 
 	// The room, behind everything.
@@ -1636,6 +1700,27 @@ void SubmitFrame(XrTime predicted_time, int eyes_drawn, bool have_backdrop,
 
 		layers[layer_count++] =
 			reinterpret_cast<const XrCompositionLayerBaseHeader *>(&menu_layer);
+	}
+
+	// The opening title, floating in front of where the screen will be.
+	XrCompositionLayerQuad splash_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+	if (have_splash)
+	{
+		constexpr float kSplashWidth = 1.7f;
+		splash_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+		splash_layer.space = g_app.local_space;
+		splash_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+		splash_layer.subImage.swapchain = g_app.splash_swapchain;
+		splash_layer.subImage.imageRect = {{0, 0}, {splash::Width(), splash::Height()}};
+		splash_layer.subImage.imageArrayIndex = 0;
+		splash_layer.pose = g_app.screen_pose;
+		splash_layer.pose.position =
+			Add(g_app.screen_pose.position,
+			    Rotate(g_app.screen_pose.orientation, {0.0f, 0.05f, -2.2f}));
+		splash_layer.size = {kSplashWidth, kSplashWidth * splash::Height() /
+		                                       static_cast<float>(splash::Width())};
+		layers[layer_count++] =
+			reinterpret_cast<const XrCompositionLayerBaseHeader *>(&splash_layer);
 	}
 
 	XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
@@ -1818,6 +1903,8 @@ void PumpAndroidEvents(bool blocking)
 	for (XrSwapchain screen : g_app.screen_swapchain)
 		if (screen != XR_NULL_HANDLE)
 			xrDestroySwapchain(screen);
+	if (g_app.splash_swapchain != XR_NULL_HANDLE)
+		xrDestroySwapchain(g_app.splash_swapchain);
 	if (g_app.menu_swapchain != XR_NULL_HANDLE)
 		xrDestroySwapchain(g_app.menu_swapchain);
 	for (XrSwapchain eye : g_app.backdrop_swapchain)
@@ -1963,6 +2050,14 @@ void android_main(android_app *app)
 		}
 		menu::SetGameLook(g_app.current_rom.empty() ? 0 : (g_app.game_look_active ? 2 : 1));
 
+		// While the title is on, a press skips it and does nothing else.
+		if (!g_app.splash_done)
+		{
+			if (g_app.splash_started && (controls.menu_activate || controls.menu_toggle))
+				g_app.splash_done = true;
+			controls = input::Controls();
+		}
+
 		if (controls.quick_save || controls.quick_load)
 		{
 			if (controls.quick_save)
@@ -2096,14 +2191,33 @@ void android_main(android_app *app)
 		bool have_backdrop = false;
 		bool have_menu = false;
 		int eyes_drawn = 0;
-		if (should_render)
+		bool have_splash = false;
+		if (should_render && !g_app.splash_done)
+		{
+			if (!g_app.splash_started)
+			{
+				g_app.splash_started = true;
+				g_app.splash_start = std::chrono::steady_clock::now();
+				audio::PlayOnce(std::move(g_app.splash_sound));
+			}
+			const float seconds = std::chrono::duration<float>(
+				std::chrono::steady_clock::now() - g_app.splash_start).count();
+			have_splash = RenderSplash(seconds);
+		}
+
+		if (have_splash)
+		{
+			// Only the title, over the room or the dark.
+		}
+		else if (should_render)
 		{
 			have_backdrop = RenderBackdrop(frame_state.predictedDisplayTime);
 			eyes_drawn = RenderFrame();
 			have_menu = RenderMenu();
 		}
 
-		SubmitFrame(frame_state.predictedDisplayTime, eyes_drawn, have_backdrop, have_menu);
+		SubmitFrame(frame_state.predictedDisplayTime, eyes_drawn, have_backdrop, have_menu,
+		            have_splash);
 
 		// Once the emulator has settled, capture both eyes if asked to.
 

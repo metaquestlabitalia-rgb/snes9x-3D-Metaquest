@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace audio {
 
@@ -17,6 +18,10 @@ void Push(const int16_t *samples, int count);
 // Blocks until the ring has room for roughly one SNES frame of audio.  This is
 // what paces the emulation thread.
 void WaitForRoom();
+
+// Plays `samples` (interleaved stereo) once, mixed over the emulator's sound.
+// Call once; the samples are kept until the app ends.
+void PlayOnce(std::vector<int16_t> samples);
 
 // Releases anyone blocked in WaitForRoom, for shutdown.
 void WakeAll();
