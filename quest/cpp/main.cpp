@@ -11,6 +11,7 @@
 #include "log.h"
 #include "menu.h"
 #include "splash.h"
+#include "updater.h"
 
 #include <chrono>
 #include "renderer.h"
@@ -246,6 +247,10 @@ struct App {
 	bool auto_active = false;
 	uint64_t auto_serial = 0;
 	bool was_analyzing = false;
+
+	// Looking for a newer version, once the title is over.
+	bool update_checked = false;
+	int update_state = 0;
 };
 
 App g_app;
@@ -1464,7 +1469,7 @@ void DumpFrameComposite(const emu::Frame &frame, const std::string &path)
 
 bool RenderMenu()
 {
-	const bool notice = !menu::IsOpen() && menu::NoticeVisible();
+	const bool notice = menu::Busy() || (!menu::IsOpen() && menu::NoticeVisible());
 	if (!menu::IsOpen() && !notice)
 		return false;
 
@@ -2034,11 +2039,30 @@ void android_main(android_app *app)
 			g_app.auto_active = false;
 		}
 
-		if (emu::Analyzing() != g_app.was_analyzing)
+		// The game's demo being studied: a screen that says so, with how far
+		// it has got, instead of a black screen.
+		menu::SetBusy(emu::Analyzing(), emu::AnalyzeProgress());
+
+		// Updates: looked for once the title is over, and followed from
+		// then on.
+		if (g_app.splash_done && !g_app.update_checked)
 		{
-			g_app.was_analyzing = emu::Analyzing();
-			if (g_app.was_analyzing)
-				menu::ShowNotice("Watching the demo...");
+			g_app.update_checked = true;
+			updater::Check(g_app.android);
+		}
+		{
+			static int poll = 0;
+			if (g_app.update_checked && ++poll >= 30)
+			{
+				poll = 0;
+				const int state = static_cast<int>(updater::GetState(g_app.android));
+				if (state == static_cast<int>(updater::State::Available) &&
+				    g_app.update_state == static_cast<int>(updater::State::Checking))
+					menu::ShowNotice("Update ready: see the menu");
+				g_app.update_state = state;
+				menu::SetUpdateInfo(state, updater::Current(), updater::Latest(g_app.android),
+				                    updater::Progress(g_app.android));
+			}
 		}
 
 		if (emu::AutoLookSerial() != g_app.auto_serial)
@@ -2134,6 +2158,20 @@ void android_main(android_app *app)
 
 			case menu::Action::ForgetGameLook:
 				ForgetGameLook();
+				break;
+
+			case menu::Action::UpdateNow:
+			{
+				const updater::State state = updater::GetState(g_app.android);
+				if (state == updater::State::CheckFailed || state == updater::State::Idle)
+					updater::Check(g_app.android);
+				else
+					updater::Install(g_app.android);
+				break;
+			}
+
+			case menu::Action::OpenDownloadPage:
+				updater::OpenDownloadPage(g_app.android);
 				break;
 
 			case menu::Action::OpenFolder:

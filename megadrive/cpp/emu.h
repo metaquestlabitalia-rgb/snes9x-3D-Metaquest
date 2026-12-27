@@ -135,4 +135,7 @@ AutoLook LastAutoLook();
 // True while a demo is being run ahead.
 bool Analyzing();
 
+// How far it has got, 0..1.
+float AnalyzeProgress();
+
 } // namespace emu

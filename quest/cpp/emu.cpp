@@ -746,6 +746,7 @@ void PublishFrame()
 uint64_t AutoLookSerial() { return 0; }
 AutoLook LastAutoLook() { return AutoLook(); }
 bool Analyzing() { return false; }
+float AnalyzeProgress() { return 0.0f; }
 
 } // namespace emu
 

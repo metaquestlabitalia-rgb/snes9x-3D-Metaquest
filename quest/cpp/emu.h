@@ -132,4 +132,7 @@ uint64_t AutoLookSerial();
 AutoLook LastAutoLook();
 bool Analyzing();
 
+// How far it has got, 0..1.
+float AnalyzeProgress();
+
 } // namespace emu

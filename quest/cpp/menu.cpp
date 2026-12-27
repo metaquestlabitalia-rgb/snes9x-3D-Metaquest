@@ -25,7 +25,7 @@ constexpr int kTitleY = 48;
 constexpr int kDividerY = 108;
 
 constexpr int kOptionFirstRow = 132;
-constexpr int kOptionRowHeight = 66;
+constexpr int kOptionRowHeight = 60;
 
 constexpr int kRomFirstRow = 128;
 constexpr int kRomRowHeight = 34;
@@ -44,7 +44,8 @@ constexpr uint16_t kTitle     = 0xFD20;
 // The main page holds what you reach for while playing. Anything set once and
 // left alone lives a level down, so the list stays short enough to read.
 enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
-            kGameLook, kCommonLook, kRecenter, kCloseItem, kItemCount };
+            kGameLook, kCommonLook, kRecenter, kUpdate, kDownloadPage, kCloseItem,
+            kItemCount };
 
 enum SettingItem { kSaveLook, kAutoLook, kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
                    kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kScanWidth, kScanDark, kCrtMask, kDepthBlur, kEdgeFade,
@@ -213,11 +214,16 @@ void DrawRow(uint16_t *pixels, int width, int height, int y, bool selected,
 	         shown, selected ? kText : kDimText, scale);
 }
 
+// This build's number, from the updater.
+int g_update_current = 0;
+
 void DrawHeader(uint16_t *pixels, int width, int height, const char *title)
 {
 	DrawText(pixels, width, height, kMarginX, kTitleY, title, kTitle, kOptionScale);
 
-	const std::string version = std::string("Snes9x 3D ") + SNES9X_VR_VERSION;
+	std::string version = std::string("Snes9x 3D ") + SNES9X_VR_VERSION;
+	if (g_update_current > 0)
+		version += " build " + std::to_string(g_update_current);
 	DrawText(pixels, width, height,
 	         width - kMarginX - TextWidth(version, kRomScale), kTitleY + 6,
 	         version, kDimText, kRomScale);
@@ -238,6 +244,32 @@ int VisibleRomRows(int height)
 
 // --- main page ---------------------------------------------------------------
 
+// --- the app's own updates -------------------------------------------------------
+
+int g_update_state = 0;
+int g_update_latest = 0;
+int g_update_progress = 0;
+
+// The same numbers as updater::State.
+enum UpdateState { kUpIdle, kUpChecking, kUpToDate, kUpAvailable, kUpDownloading,
+                   kUpWaiting, kUpCheckFailed, kUpInstallFailed, kUpNeedsPermission };
+
+std::string UpdateValue()
+{
+	switch (g_update_state)
+	{
+		case kUpChecking:        return "checking";
+		case kUpToDate:          return "up to date";
+		case kUpAvailable:       return "new! get it";
+		case kUpDownloading:     return "loading " + std::to_string(g_update_progress) + "%";
+		case kUpWaiting:         return "press Install";
+		case kUpCheckFailed:     return "offline";
+		case kUpInstallFailed:   return "failed, retry";
+		case kUpNeedsPermission: return "allow, retry";
+		default:                 return "";
+	}
+}
+
 const char *LabelText(int item)
 {
 	switch (item)
@@ -251,6 +283,8 @@ const char *LabelText(int item)
 		case kGameLook:  return "Save look for this game";
 		case kCommonLook: return "Use common look";
 		case kRecenter:  return "Recenter screen";
+		case kUpdate:    return "Update";
+		case kDownloadPage: return "Download page";
 		case kCloseItem: return "Close";
 		default:         return "";
 	}
@@ -265,6 +299,10 @@ std::string ValueText(int item)
 		return g_game_look == 2 ? "saved" : (g_game_look == 0 ? "no game" : "");
 	if (item == kCommonLook)
 		return g_game_look == 1 ? "in use" : "";
+	if (item == kUpdate)
+		return UpdateValue();
+	if (item == kDownloadPage)
+		return "browser";
 	return std::string();
 }
 
@@ -291,6 +329,15 @@ Action UpdateOptions(int vertical, float horizontal, bool activate)
 	switch (g_selected)
 	{
 		case kRecenter:  return Action::Recenter;
+
+		case kUpdate:
+			// Nothing to do while it is already busy or there is nothing new.
+			if (g_update_state == kUpDownloading || g_update_state == kUpChecking ||
+			    g_update_state == kUpToDate)
+				break;
+			return Action::UpdateNow;
+
+		case kDownloadPage: return Action::OpenDownloadPage;
 
 		case kGameLook:
 			if (g_game_look != 0)
@@ -965,6 +1012,156 @@ void SetFolderList(std::string path, std::vector<std::string> subfolders)
 const std::string &CurrentFolder() { return g_folder; }
 const std::string &ChosenFolder() { return g_chosen_folder; }
 
+// --- the big blocky font ------------------------------------------------------
+//
+// Five by seven, drawn as solid squares with a dark shadow down and to the
+// right, the way block games letter their screens.
+
+struct BlockGlyph { char c; uint8_t rows[7]; };
+
+constexpr BlockGlyph kBlockGlyphs[] = {
+	{'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+	{'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
+	{'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}},
+	{'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
+	{'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},
+	{'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
+	{'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}},
+	{'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+	{'I', {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+	{'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}},
+	{'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
+	{'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
+	{'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},
+	{'N', {0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11}},
+	{'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+	{'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
+	{'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},
+	{'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
+	{'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
+	{'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+	{'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+	{'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+	{'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A}},
+	{'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
+	{'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
+	{'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+	{'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
+	{'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+	{'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
+	{'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},
+	{'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
+	{'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+	{'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
+	{'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+	{'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
+	{'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+	{'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
+	{'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
+	{'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
+	{'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}},
+};
+
+const uint8_t *BlockRows(char c)
+{
+	if (c >= 'a' && c <= 'z')
+		c = static_cast<char>(c - 'a' + 'A');
+	for (const BlockGlyph &glyph : kBlockGlyphs)
+		if (glyph.c == c)
+			return glyph.rows;
+	return nullptr;   // a space, or anything not drawn
+}
+
+// Each character is six blocks wide with its gap.
+int BlockTextWidth(const std::string &text, int block)
+{
+	return text.empty() ? 0 : static_cast<int>(text.size()) * 6 * block - block;
+}
+
+void DrawBlockText(uint16_t *pixels, int width, int height, int x, int y,
+                   const std::string &text, uint16_t colour, uint16_t shadow, int block)
+{
+	const int offset = std::max(1, block / 3);
+	for (int pass = 0; pass < 2; pass++)
+	{
+		const int dx = pass == 0 ? offset : 0;
+		const uint16_t fill = pass == 0 ? shadow : colour;
+		int pen = x;
+		for (char c : text)
+		{
+			if (const uint8_t *rows = BlockRows(c))
+				for (int row = 0; row < 7; row++)
+					for (int column = 0; column < 5; column++)
+						if (rows[row] & (0x10 >> column))
+							FillRect(pixels, width, height, pen + column * block + dx,
+							         y + row * block + dx, block, block, fill);
+			pen += 6 * block;
+		}
+	}
+}
+
+// --- the busy screen ------------------------------------------------------------
+
+bool g_busy = false;
+float g_busy_progress = 0.0f;
+float g_busy_time = 0.0f;
+int g_busy_shown = -1;   // what was last drawn, to redraw only on a change
+
+int BusyStamp()
+{
+	const int percent = static_cast<int>(g_busy_progress * 100.0f);
+	const int dots = static_cast<int>(g_busy_time * 2.5f) % 4;
+	return percent * 4 + dots;
+}
+
+void DrawBusy(uint16_t *pixels, int width, int height)
+{
+	constexpr uint16_t kBusyBack = 0x0841;
+	constexpr uint16_t kWhite = 0xFFFF;
+	constexpr uint16_t kShadow = 0x39E7;
+	constexpr uint16_t kGreen = 0x87E7;     // bright, like an experience bar
+	constexpr uint16_t kGreenDark = 0x3320;
+	constexpr uint16_t kGrey = 0xBDF7;
+
+	FillRect(pixels, width, height, 0, 0, width, height, kBusyBack);
+
+	const std::string title = "AUTO SETUP 3D";
+	constexpr int kTitleBlock = 11;
+	DrawBlockText(pixels, width, height, (width - BlockTextWidth(title, kTitleBlock)) / 2,
+	              300, title, kWhite, kShadow, kTitleBlock);
+
+	// The dots keep moving even while the percentage stands still.
+	const int dots = static_cast<int>(g_busy_time * 2.5f) % 4;
+	const std::string line = "STUDYING THE DEMO";
+	constexpr int kLineBlock = 5;
+	const int line_x = (width - BlockTextWidth(line + "...", kLineBlock)) / 2;
+	DrawBlockText(pixels, width, height, line_x, 450, line + std::string(dots, '.'), kGrey,
+	              kShadow, kLineBlock);
+
+	// A bar of blocks filling up.
+	constexpr int kSegments = 20;
+	constexpr int kSegment = 30;
+	constexpr int kGap = 6;
+	const int bar_width = kSegments * kSegment + (kSegments - 1) * kGap;
+	const int bar_x = (width - bar_width) / 2;
+	const int bar_y = 560;
+	FillRect(pixels, width, height, bar_x - 12, bar_y - 12, bar_width + 24, kSegment + 24, kWhite);
+	FillRect(pixels, width, height, bar_x - 6, bar_y - 6, bar_width + 12, kSegment + 12, kBusyBack);
+	const int lit = static_cast<int>(g_busy_progress * kSegments + 0.5f);
+	for (int segment = 0; segment < kSegments; segment++)
+	{
+		const int x = bar_x + segment * (kSegment + kGap);
+		FillRect(pixels, width, height, x, bar_y, kSegment, kSegment,
+		         segment < lit ? kGreen : kGreenDark);
+	}
+
+	const std::string percent = std::to_string(static_cast<int>(g_busy_progress * 100.0f)) + "%";
+	DrawBlockText(pixels, width, height, (width - BlockTextWidth(percent, kLineBlock)) / 2,
+	              640, percent, kGreen, kShadow, kLineBlock);
+
+	g_busy_shown = BusyStamp();
+}
+
 float g_notice_timer = 0.0f;
 std::string g_notice_text;
 bool g_notice_dirty = false;
@@ -978,11 +1175,46 @@ void ShowNotice(const std::string &text)
 
 void TickNotice(float delta_seconds)
 {
+	if (g_busy)
+	{
+		g_busy_time += delta_seconds;
+		if (BusyStamp() != g_busy_shown)
+			g_notice_dirty = true;
+	}
 	if (g_notice_timer > 0.0f)
 		g_notice_timer -= delta_seconds;
 }
 
-bool NoticeVisible() { return g_notice_timer > 0.0f; }
+bool NoticeVisible() { return g_busy || g_notice_timer > 0.0f; }
+
+void SetBusy(bool busy, float progress)
+{
+	if (busy != g_busy)
+	{
+		g_busy = busy;
+		g_busy_time = 0.0f;
+		g_notice_dirty = true;
+		g_dirty = true;
+		if (!busy)
+			g_notice_timer = 0.0f;
+	}
+	g_busy_progress = std::clamp(progress, 0.0f, 1.0f);
+	if (g_busy && BusyStamp() != g_busy_shown)
+		g_notice_dirty = true;
+}
+
+bool Busy() { return g_busy; }
+
+void SetUpdateInfo(int state, int current, int latest, int progress)
+{
+	if (state != g_update_state || latest != g_update_latest ||
+	    (state == kUpDownloading && progress != g_update_progress))
+		g_dirty = true;
+	g_update_state = state;
+	g_update_current = current;
+	g_update_latest = latest;
+	g_update_progress = progress;
+}
 
 bool NoticeNeedsRedraw()
 {
@@ -995,6 +1227,13 @@ bool NoticeNeedsRedraw()
 // menu's image, so the menu is redrawn the next time it opens.
 void DrawNotice(uint16_t *pixels, int width, int height)
 {
+	if (g_busy)
+	{
+		DrawBusy(pixels, width, height);
+		g_dirty = true;
+		return;
+	}
+
 	FillRect(pixels, width, height, 0, 0, width, height, kPanel);
 
 	constexpr int kScale = 7;

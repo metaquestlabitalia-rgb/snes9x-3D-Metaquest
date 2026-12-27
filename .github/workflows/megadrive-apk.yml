@@ -26,7 +26,7 @@ jobs:
       - name: Build APK
         run: |
           set -o pipefail
-          bash megadrive/build.sh build 2>&1 | tee build.log
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER)) bash megadrive/build.sh build 2>&1 | tee build.log
 
       # Compiler errors as annotations, so they can be read without
       # downloading the whole log.
@@ -53,7 +53,8 @@ jobs:
         run: |
           cp megadrive/build/megadrive3d.apk MegaDrive-3D.apk
           gh release delete megadrive-3d-latest --yes --cleanup-tag || true
-          gh release create megadrive-3d-latest MegaDrive-3D.apk \
+          cp megadrive/build/version.txt version.txt
+          gh release create megadrive-3d-latest MegaDrive-3D.apk version.txt \
             --title "Mega Drive 3D (ultima versione)" \
             --notes "Compilato dal ramo ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}." \
             --prerelease --target "$GITHUB_SHA"

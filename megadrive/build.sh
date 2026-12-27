@@ -15,7 +15,9 @@ MIN_SDK=29
 TARGET_SDK=32
 PACKAGE="com.megadrive3d.vr"
 VERSION_NAME="0.1"
-VERSION_CODE=1
+# CI passes a number that grows with every build, so the updater can
+# tell a newer one.
+VERSION_CODE="${VERSION_CODE:-1}"
 OPENXR_VERSION="1.1.63"
 
 BUILD_DIR="$HERE/build"
@@ -91,6 +93,7 @@ build_native() {
         -DANDROID_PLATFORM="android-$MIN_SDK" \
         -DANDROID_NDK="$NDK" \
         -DMD3D_VERSION="$VERSION_NAME" \
+        -DAPP_VERSION_CODE="$VERSION_CODE" \
         -DCMAKE_BUILD_TYPE=Release >/dev/null
     mkdir -p "$BUILD_DIR/cmake"
     echo "$NDK" > "$BUILD_DIR/cmake/.ndk"
@@ -157,7 +160,17 @@ package() {
         --target-sdk-version "$TARGET_SDK" \
         --version-code "$VERSION_CODE" --version-name "$VERSION_NAME"
 
-    (cd "$STAGE_DIR" && zip -qr "$BUILD_DIR/base.apk" lib)
+    # The updater's small Java helper, compiled against the platform and
+    # turned into the APK's one dex file.
+    rm -rf "$BUILD_DIR/classes"
+    mkdir -p "$BUILD_DIR/classes"
+    javac -source 8 -target 8 -nowarn -Xlint:-options -bootclasspath "$PLATFORM_JAR" \
+        -d "$BUILD_DIR/classes" $(find "$HERE/java" -name '*.java')
+    "$BUILD_TOOLS/d8" --release --min-api "$MIN_SDK" --lib "$PLATFORM_JAR" \
+        --output "$STAGE_DIR" $(find "$BUILD_DIR/classes" -name '*.class')
+
+    (cd "$STAGE_DIR" && zip -qr "$BUILD_DIR/base.apk" lib classes.dex)
+    echo "$VERSION_CODE" > "$BUILD_DIR/version.txt"
 
     "$BUILD_TOOLS/zipalign" -f 4 "$BUILD_DIR/base.apk" "$BUILD_DIR/aligned.apk"
     local pass

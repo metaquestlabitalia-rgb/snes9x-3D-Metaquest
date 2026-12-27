@@ -437,6 +437,7 @@ std::mutex g_auto_mutex;
 AutoLook g_auto_look;
 std::atomic<uint64_t> g_auto_serial{0};
 std::atomic<bool> g_analyzing{false};
+std::atomic<float> g_analyze_progress{0.0f};
 
 std::string AutoLookPath(const std::string &rom)
 {
@@ -498,6 +499,7 @@ void AnalyzeDemo(const std::string &rom)
 	if (system_hw != SYSTEM_MD)
 		return;
 
+	g_analyze_progress.store(0.0f);
 	g_analyzing.store(true);
 
 	std::vector<uint8_t> saved(STATE_SIZE);
@@ -539,9 +541,16 @@ void AnalyzeDemo(const std::string &rom)
 		system_frame_gen(0);
 		audio_update(samples);   // drained and thrown away
 
-		if ((frame & 63) == 0 &&
-		    std::chrono::steady_clock::now() - started > std::chrono::seconds(8))
-			break;
+		if ((frame & 15) == 0)
+		{
+			// Whichever runs out first: the frames or the time allowed.
+			const float by_time = std::chrono::duration<float>(
+				std::chrono::steady_clock::now() - started).count() / 8.0f;
+			const float by_frames = static_cast<float>(frame) / kFrames;
+			g_analyze_progress.store(std::min(1.0f, std::max(by_time, by_frames)));
+			if (by_time >= 1.0f)
+				break;
+		}
 
 		const int width = std::min(bitmap.viewport.w, kMaxW);
 		const int height = std::min(bitmap.viewport.h, kMaxH);
@@ -898,6 +907,7 @@ AutoLook LastAutoLook()
 }
 
 bool Analyzing() { return g_analyzing.load(); }
+float AnalyzeProgress() { return g_analyze_progress.load(); }
 
 bool StateExists(int slot)
 {

@@ -21,7 +21,7 @@ jobs:
           cp .github/signing/debug.keystore ~/.android/debug.keystore
 
       - name: Build APK
-        run: bash quest/build.sh build
+        run: VERSION_CODE=$((100 + GITHUB_RUN_NUMBER)) bash quest/build.sh build
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -38,7 +38,8 @@ jobs:
         run: |
           cp quest/build/snes9xvr.apk Snes9x-3D.apk
           gh release delete snes9x-3d-latest --yes --cleanup-tag || true
-          gh release create snes9x-3d-latest Snes9x-3D.apk \
+          cp quest/build/version.txt version.txt
+          gh release create snes9x-3d-latest Snes9x-3D.apk version.txt \
             --title "Snes9x 3D (ultima versione)" \
             --notes "Compilato dal ramo ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}." \
             --prerelease --target "$GITHUB_SHA"

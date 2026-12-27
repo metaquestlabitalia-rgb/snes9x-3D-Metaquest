@@ -11,7 +11,8 @@ namespace menu {
 // What the player asked the menu to do this frame, beyond editing a value.
 enum class Action { None, Recenter, SaveState, LoadState, LoadRom,
                     OpenFolder, UseFolder, GrantStorage, BindingsChanged,
-                    SettingsReset, SaveGameLook, ForgetGameLook };
+                    SettingsReset, SaveGameLook, ForgetGameLook,
+                    UpdateNow, OpenDownloadPage };
 
 void Toggle();
 
@@ -55,6 +56,15 @@ void TickNotice(float delta_seconds);
 bool NoticeVisible();
 bool NoticeNeedsRedraw();
 void DrawNotice(uint16_t *pixels, int width, int height);
+
+// Where the app's own update stands, for the Update row: the values of
+// updater::State, this build's number, the newest one, download percent.
+void SetUpdateInfo(int state, int current, int latest, int progress);
+
+// The "AUTO SETUP 3D" screen, shown while a game's demo is being studied;
+// it takes the place of the notice and of the menu.
+void SetBusy(bool busy, float progress);
+bool Busy();
 
 // True when the pixels changed and the texture needs re-uploading.
 bool NeedsRedraw();
