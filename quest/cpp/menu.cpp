@@ -396,7 +396,7 @@ const char *SettingLabel(int item)
 	switch (item)
 	{
 		case kDistance:     return "Screen distance";
-		case kWidth:        return "Screen width";
+		case kWidth:        return "3D comfort (size)";
 		case kStereo:       return "Stereo depth";
 		case kDepthMode:    return "Depth mode";
 		case kSmoothing:    return "Smoothing";
