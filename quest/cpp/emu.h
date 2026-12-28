@@ -118,8 +118,8 @@ bool AcquireFrame(Frame &out, uint64_t since);
 
 void SetButton(Button button, bool pressed);
 
-// Automatic look from the attract demo.  Only the Mega Drive core works one
-// out; here nothing is ever published.
+// Automatic look from the attract demo: run ahead unseen when a game is
+// loaded, to suggest how many layers to spread and how big the sprites are.
 struct AutoLook {
 	std::string rom;
 	bool few_layers = false;

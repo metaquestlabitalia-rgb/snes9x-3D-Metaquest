@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <sys/stat.h>
 #include <cmath>
 #include <cstdio>
 #include <unistd.h>
@@ -99,6 +101,8 @@ void SetStateMessage(const std::string &message)
 	LOGI("%s", message.c_str());
 }
 
+void AnalyzeDemo(const std::string &rom);
+
 // Runs on the emulation thread, between frames.
 void ServiceRomRequest()
 {
@@ -127,6 +131,7 @@ void ServiceRomRequest()
 	g_has_game.store(true);
 
 	SetStateMessage(std::string("Loaded ") + Memory.ROMName);
+	AnalyzeDemo(path);
 }
 
 void ServiceStateRequests()
@@ -162,6 +167,200 @@ const char *kButtonCommands[BTN_COUNT] = {
 	"Joypad1 A",  "Joypad1 B",    "Joypad1 X",    "Joypad1 Y",
 	"Joypad1 L",  "Joypad1 R",    "Joypad1 Start","Joypad1 Select"
 };
+
+// --- automatic look -----------------------------------------------------------
+//
+// When a game is loaded its attract demo is run ahead, unseen and unheard,
+// and what it shows suggests a look: how many backgrounds are really in use
+// and how big the sprites are.  Kept per ROM, so only worked out once.
+
+std::string g_base_dir;
+std::mutex g_auto_mutex;
+AutoLook g_auto_look;
+std::atomic<uint64_t> g_auto_serial{0};
+std::atomic<bool> g_analyzing{false};
+std::atomic<float> g_analyze_progress{0.0f};
+
+// Gathered by PublishFrame while the demo runs.
+struct DemoStats {
+	double share[kLayerCount] = {};
+	int counted = 0;
+};
+DemoStats g_demo;
+
+std::string RomStem(const std::string &path)
+{
+	std::string name = path.substr(path.find_last_of('/') + 1);
+	const size_t dot = name.find_last_of('.');
+	return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+std::string AutoLookPath(const std::string &rom)
+{
+	return g_base_dir + "/looks/" + RomStem(rom) + ".auto";
+}
+
+void PublishAutoLook(const AutoLook &look)
+{
+	std::lock_guard<std::mutex> lock(g_auto_mutex);
+	g_auto_look = look;
+	g_auto_serial.fetch_add(1);
+}
+
+bool LoadCachedAutoLook(const std::string &rom, AutoLook &look)
+{
+	FILE *file = fopen(AutoLookPath(rom).c_str(), "r");
+	if (!file)
+		return false;
+
+	int few = 0, bands = 0, sprites = 0;
+	char summary[256] = "";
+	const int read = fscanf(file, "%d %d %d %255[^\n]", &few, &bands, &sprites, summary);
+	fclose(file);
+	if (read < 3)
+		return false;
+
+	look.rom = rom;
+	look.few_layers = few != 0;
+	look.line_scroll = bands != 0;
+	look.sprite_volume = std::clamp(sprites, 0, 2);
+	look.summary = summary;
+	return true;
+}
+
+void SaveCachedAutoLook(const AutoLook &look)
+{
+	mkdir((g_base_dir + "/looks").c_str(), 0775);
+	if (FILE *file = fopen(AutoLookPath(look.rom).c_str(), "w"))
+	{
+		fprintf(file, "%d %d %d %s\n", look.few_layers ? 1 : 0, look.line_scroll ? 1 : 0,
+		        look.sprite_volume, look.summary.c_str());
+		fclose(file);
+	}
+}
+
+// One frame of the demo, straight from the core's layer buffers.
+void CountDemoFrame()
+{
+	const int width = IPPU.RenderedScreenWidth;
+	const int height = IPPU.RenderedScreenHeight;
+	if (width <= 0 || height <= 0 || PPU.ForcedBlanking || PPU.Brightness == 0 ||
+	    !GFX.SplitLayers)
+		return;
+
+	// Every other pixel of every other line is plenty to measure shares.
+	uint32_t drawn[kLayerCount] = {};
+	uint32_t samples = 0;
+	for (int y = 0; y < height; y += 2)
+	{
+		for (int x = 0; x < width; x += 2)
+		{
+			for (int layer = 0; layer < kLayerCount; layer++)
+				if (GFX.LayerZBuffer[layer][y * GFX.RealPPL + x])
+					drawn[layer]++;
+			samples++;
+		}
+	}
+
+	uint32_t total = 0;
+	for (int layer = 0; layer < kLayerCount; layer++)
+		total += drawn[layer];
+	if (total < samples / 5)
+		return;   // a mostly empty screen says nothing
+
+	for (int layer = 0; layer < kLayerCount; layer++)
+		g_demo.share[layer] += static_cast<double>(drawn[layer]) / samples;
+	g_demo.counted++;
+}
+
+// Runs the game ahead with nobody at the controls: past the logos and the
+// title, into the demo that most games play by themselves.  Afterwards the
+// game is put back exactly where it was.
+void AnalyzeDemo(const std::string &rom)
+{
+	AutoLook look;
+	if (LoadCachedAutoLook(rom, look))
+	{
+		PublishAutoLook(look);
+		return;
+	}
+
+	const uint32_t size = S9xFreezeSize();
+	std::vector<uint8_t> saved(size);
+	if (!S9xFreezeGameMem(saved.data(), size))
+		return;
+
+	for (int button = 0; button < BTN_COUNT; button++)
+		S9xReportButton(kButtonIdBase + button, false);
+
+	const bool8 was_split = GFX.SplitLayers;
+	GFX.SplitLayers = TRUE;
+	g_demo = DemoStats();
+	g_analyze_progress.store(0.0f);
+	g_analyzing.store(true);
+
+	// About a minute of game, or eight seconds of real time, whichever ends
+	// first.  Only one frame in three is drawn, which is plenty to measure
+	// and lets the rest run faster; the opening seconds are logos.
+	constexpr int kFrames = 60 * 60;
+	constexpr int kSkip = 60 * 4;
+	const auto started = std::chrono::steady_clock::now();
+	int frames = 0;
+	for (; frames < kFrames; frames++)
+	{
+		IPPU.RenderThisFrame = frames >= kSkip && frames % 3 == 0;
+		S9xMainLoop();
+
+		if ((frames & 15) == 0)
+		{
+			const float by_time = std::chrono::duration<float>(
+				std::chrono::steady_clock::now() - started).count() / 8.0f;
+			const float by_frames = static_cast<float>(frames) / kFrames;
+			g_analyze_progress.store(std::min(1.0f, std::max(by_time, by_frames)));
+			if (by_time >= 1.0f)
+				break;
+		}
+	}
+
+	IPPU.RenderThisFrame = TRUE;
+	GFX.SplitLayers = was_split;
+	S9xUnfreezeGameMem(saved.data(), size);
+
+	const double seconds = std::chrono::duration<double>(
+		std::chrono::steady_clock::now() - started).count();
+
+	look.rom = rom;
+	if (g_demo.counted > 15)
+	{
+		int backgrounds = 0;
+		for (int layer = 0; layer < 4; layer++)
+		{
+			g_demo.share[layer] /= g_demo.counted;
+			if (g_demo.share[layer] > 0.05)
+				backgrounds++;
+		}
+		const double sprites = g_demo.share[4] / g_demo.counted;
+
+		look.few_layers = backgrounds < 2;
+		look.line_scroll = false;   // not shown per line on this console
+		look.sprite_volume = sprites > 0.06 ? 2 : (sprites > 0.015 ? 1 : 0);
+		look.summary = std::to_string(backgrounds) +
+		               (backgrounds == 1 ? " background" : " backgrounds") +
+		               (look.sprite_volume == 2 ? ", big sprites"
+		                : look.sprite_volume == 1 ? ", sprites" : ", small sprites");
+		LOGI("auto look for %s after %d frames in %.1f s: BG %.2f %.2f %.2f %.2f, "
+		     "sprites %.2f -> %s", rom.c_str(), frames, seconds, g_demo.share[0],
+		     g_demo.share[1], g_demo.share[2], g_demo.share[3], sprites,
+		     look.summary.c_str());
+		SaveCachedAutoLook(look);
+		PublishAutoLook(look);
+	}
+	else
+		LOGI("auto look for %s: the demo showed too little (%d frames in %.1f s)",
+		     rom.c_str(), g_demo.counted, seconds);
+
+	g_analyzing.store(false);
+}
 
 // Debug aid: drop a file called "dump" next to the roms directory and the next
 // run writes one frame out as a PPM, which is the only way to look at the
@@ -462,7 +661,8 @@ void SamplesAvailable(void *)
 		samples = sizeof(mix) / sizeof(mix[0]);
 
 	S9xMixSamples(reinterpret_cast<uint8_t *>(mix), samples);
-	audio::Push(mix, samples);
+	if (!g_analyzing.load(std::memory_order_relaxed))   // the demo is not heard
+		audio::Push(mix, samples);
 }
 
 void EmuThread()
@@ -499,6 +699,7 @@ void EmuThread()
 bool Start(const std::string &base_dir, const std::string &rom_path)
 {
 	S9xVRMakeDirs(base_dir);
+	g_base_dir = base_dir;
 	ApplyDefaultSettings();
 
 	// access() rather than fopen(): a file dropped in by "adb shell touch"
@@ -651,12 +852,21 @@ bool HasGame() { return g_has_game.load(); }
 
 void SetButton(Button button, bool pressed)
 {
-	S9xReportButton(kButtonIdBase + button, pressed);
+	// Nobody plays while a demo is run ahead.
+	if (!g_analyzing.load())
+		S9xReportButton(kButtonIdBase + button, pressed);
 }
 
 // Called by the core at the end of every rendered frame.
 void PublishFrame()
 {
+	// While the demo is run ahead nothing is shown: it is only measured.
+	if (g_analyzing.load(std::memory_order_relaxed))
+	{
+		CountDemoFrame();
+		return;
+	}
+
 	Buffer &buf = g_buffers[g_write_index];
 
 	const int width = IPPU.RenderedScreenWidth;
@@ -743,10 +953,16 @@ void PublishFrame()
 		}
 }
 
-uint64_t AutoLookSerial() { return 0; }
-AutoLook LastAutoLook() { return AutoLook(); }
-bool Analyzing() { return false; }
-float AnalyzeProgress() { return 0.0f; }
+uint64_t AutoLookSerial() { return g_auto_serial.load(); }
+
+AutoLook LastAutoLook()
+{
+	std::lock_guard<std::mutex> lock(g_auto_mutex);
+	return g_auto_look;
+}
+
+bool Analyzing() { return g_analyzing.load(); }
+float AnalyzeProgress() { return g_analyze_progress.load(); }
 
 } // namespace emu
 
