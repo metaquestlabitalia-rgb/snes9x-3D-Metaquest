@@ -250,6 +250,7 @@ struct App {
 
 	// Looking for a newer version, once the title is over.
 	bool update_checked = false;
+	int language = 0;
 	int update_state = 0;
 };
 
@@ -376,6 +377,13 @@ void LoadScreenConfig()
 
 		while (!value.empty() && (value.back() == '\n' || value.back() == '\r'))
 			value.pop_back();
+
+		if (key == "language")
+		{
+			g_app.language = atoi(value.c_str()) == 1 ? 1 : 0;
+			menu::SetLanguage(g_app.language);
+			continue;
+		}
 
 		if (ParseScreenSetting(g_app.screen, key, value))
 			continue;
@@ -541,6 +549,7 @@ void SaveScreenConfig()
 	WriteScreenSettings(file, g_app.game_look_active || g_app.auto_active
 	                              ? g_app.common_screen : g_app.screen);
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
+	fprintf(file, "language=%d\n", menu::Language());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
 	fclose(file);
 }
@@ -2042,6 +2051,13 @@ void android_main(android_app *app)
 		// The game's demo being studied: a screen that says so, with how far
 		// it has got, instead of a black screen.
 		menu::SetBusy(emu::Analyzing(), emu::AnalyzeProgress());
+
+		// A change of language is kept straight away.
+		if (menu::Language() != g_app.language)
+		{
+			g_app.language = menu::Language();
+			SaveScreenConfig();
+		}
 
 		// Updates: looked for once the title is over, and followed from
 		// then on.

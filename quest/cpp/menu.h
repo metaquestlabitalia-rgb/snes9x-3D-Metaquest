@@ -64,6 +64,10 @@ void SetUpdateInfo(int state, int current, int latest, int progress);
 // The "AUTO SETUP 3D" screen, shown while a game's demo is being studied;
 // it takes the place of the notice and of the menu.
 void SetBusy(bool busy, float progress);
+
+// The language of every word on the menus: 0 English, 1 Italian.
+void SetLanguage(int language);
+int Language();
 bool Busy();
 
 // True when the pixels changed and the texture needs re-uploading.

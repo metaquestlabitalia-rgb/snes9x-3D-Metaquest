@@ -1,5 +1,8 @@
 #include "menu.h"
 
+#include <cstring>
+#include <unordered_map>
+
 #include "emu.h"
 #include "input.h"
 #include "var8x10font.h"
@@ -50,7 +53,7 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
 enum SettingItem { kSaveLook, kAutoLook, kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
                    kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kScanWidth, kScanDark, kCrtMask, kDepthBlur, kEdgeFade,
                    kPassthrough, kGamma,
-                   kDisplayRate, kResolution, kRomFolder, kStorage, kResetDefaults, kSettingsBack, kSettingCount };
+                   kDisplayRate, kResolution, kRomFolder, kStorage, kLanguage, kResetDefaults, kSettingsBack, kSettingCount };
 
 enum class Page { Options, Settings, Controls, Roms, Folders };
 
@@ -102,17 +105,260 @@ int EffectsKey(const vr::ScreenGeometry &screen)
 	       screen.scan_dark * 524288 + screen.crt_mask * 2097152;
 }
 
+// --- language ------------------------------------------------------------------
+//
+// Everything is written in English; with Italian chosen, each piece of text
+// is looked up just before it is measured or drawn.  The table is in UTF-8
+// for reading and turned into the font's Latin-1 once.
+
+int g_language = 0;   // 0 English, 1 Italian
+
+std::string ToLatin1(const char *utf8)
+{
+	std::string out;
+	for (const unsigned char *p = reinterpret_cast<const unsigned char *>(utf8); *p; p++)
+	{
+		if (*p < 0x80)
+			out += static_cast<char>(*p);
+		else if ((*p & 0xE0) == 0xC0 && p[1])
+		{
+			out += static_cast<char>(((*p & 0x1F) << 6) | (p[1] & 0x3F));
+			p++;
+		}
+	}
+	return out;
+}
+
+const std::unordered_map<std::string, std::string> &ItalianTable()
+{
+	static const std::unordered_map<std::string, std::string> table = [] {
+		const char *pairs[][2] = {
+			// Main page
+			{"VR OPTIONS", "OPZIONI VR"},
+			{"Load ROM...", "Carica ROM..."},
+			{"Save slot", "Slot salvataggio"},
+			{"Save game", "Salva partita"},
+			{"Load game", "Carica partita"},
+			{"Controls...", "Comandi..."},
+			{"Settings...", "Impostazioni..."},
+			{"Save look for this game", "Salva look per questo gioco"},
+			{"Use common look", "Usa look comune"},
+			{"Recenter screen", "Ricentra schermo"},
+			{"Update", "Aggiorna"},
+			{"Download page", "Pagina download"},
+			{"Close", "Chiudi"},
+			{"in use", "in uso"},
+			{"saved", "salvato"},
+			{"no game", "nessun gioco"},
+			{"browser", "browser"},
+			{"checking", "controllo..."},
+			{"up to date", "aggiornata"},
+			{"new! get it", "nuova! prendila"},
+			{"press Install", "premi Installa"},
+			{"offline", "offline"},
+			{"failed, retry", "errore, riprova"},
+			{"allow, retry", "consenti, riprova"},
+			{"  (empty)", "  (vuoto)"},
+			{"  (used)", "  (usato)"},
+			// Settings
+			{"SETTINGS", "IMPOSTAZIONI"},
+			{"Auto look (from demo)", "Look automatico (demo)"},
+			{"3D comfort (distance)", "Comfort 3D (distanza)"},
+			{"Screen size", "Grandezza schermo"},
+			{"Stereo depth", "Profondità stereo"},
+			{"Depth mode", "Tipo di profondità"},
+			{"Layers", "Strati"},
+			{"Warp", "Deformazione"},
+			{"Smoothing", "Ammorbidimento"},
+			{"Pixels", "Pixel"},
+			{"Sharp", "Nitido"},
+			{"Smooth", "Morbido"},
+			{"Softer", "Più morbido"},
+			{"Line parallax", "Parallasse righe"},
+			{"Sprite volume", "Volume sprite"},
+			{"Pixel art filter", "Filtro pixel art"},
+			{"Screen effect", "Effetto schermo"},
+			{"Scanlines", "Scanline"},
+			{"  Scanline width", "  Spessore scanline"},
+			{"  Scanline darkness", "  Scurezza scanline"},
+			{"  CRT mask", "  Maschera CRT"},
+			{"Thin", "Sottile"},
+			{"Thinner", "Più sottile"},
+			{"Hairline", "Finissima"},
+			{"Normal", "Normale"},
+			{"Light", "Leggera"},
+			{"Medium", "Media"},
+			{"Strong", "Forte"},
+			{"Soft", "Morbida"},
+			{"High", "Alta"},
+			{"Low", "Bassa"},
+			{"Depth blur", "Sfocatura profondità"},
+			{"Edge fade", "Bordi sfumati"},
+			{"Room around", "Stanza attorno"},
+			{"Display rate", "Frequenza schermo"},
+			{"Resolution", "Risoluzione"},
+			{"ROM folder...", "Cartella ROM..."},
+			{"Storage access", "Accesso ai file"},
+			{"granted", "concesso"},
+			{"not granted", "non concesso"},
+			{"not available", "non disponibile"},
+			{"Language", "Lingua"},
+			{"Reset to defaults", "Ripristina predefiniti"},
+			{"< Back", "< Indietro"},
+			{"on", "sì"},
+			{"off", "no"},
+			{"none", "nessuno"},
+			{"more ^", "altro ^"},
+			{"more v", "altro v"},
+			{"more ^v", "altro ^v"},
+			// ROM list, folders, controls
+			{"LOAD ROM", "CARICA ROM"},
+			{"ROM FOLDER", "CARTELLA ROM"},
+			{"No ROMs in this folder", "Nessuna ROM in questa cartella"},
+			{"[ Use this folder ]", "[ Usa questa cartella ]"},
+			{"Use this folder", "Usa questa cartella"},
+			{"CONTROLS", "COMANDI"},
+			{"Left stick is always the d-pad.", "Lo stick sinistro è sempre la croce."},
+			{"Up", "Su"},
+			{"Down", "Giù"},
+			{"Left", "Sinistra"},
+			{"Right", "Destra"},
+			{"D-pad", "Croce"},
+			{"Left trigger", "Grilletto sinistro"},
+			{"Right trigger", "Grilletto destro"},
+			{"Left grip", "Grip sinistro"},
+			{"Right grip", "Grip destro"},
+			{"Right stick", "Stick destro"},
+			{"Stick: move/change   A: select   Grip: grab",
+			 "Stick: muovi/cambia   A: scegli   Grip: afferra"},
+			// Notices
+			{"Update ready: see the menu", "Aggiornamento pronto: vedi il menu"},
+			{"Checksum corrected for this ROM", "Checksum corretto per questa ROM"},
+			{"STUDYING THE DEMO", "STUDIO LA DEMO"},
+		};
+		std::unordered_map<std::string, std::string> map;
+		for (const auto &pair : pairs)
+			map[pair[0]] = ToLatin1(pair[1]);
+		return map;
+	}();
+	return table;
+}
+
+// The words of the line parallax summary, in the order they are replaced.
+const char *kSummaryWords[][2] = {
+	{"few layers", "pochi piani"},
+	{"many layers", "molti piani"},
+	{", parallax bands", ", bande di parallasse"},
+	{", big sprites", ", sprite grandi"},
+	{", small sprites", ", sprite piccoli"},
+	{", sprites", ", sprite"},
+	{" backgrounds", " sfondi"},
+	{" background", " sfondo"},
+};
+
+std::string ReplaceAll(std::string text, const std::string &from, const std::string &to)
+{
+	for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
+		text.replace(at, from.size(), to);
+	return text;
+}
+
+// Text whose start is fixed and whose end is a name or a number.
+struct Prefix { const char *english; const char *italian; };
+constexpr Prefix kPrefixes[] = {
+	{"Saved to slot ", "Salvato nello slot "},
+	{"Loaded slot ", "Caricato lo slot "},
+	{"Could not save slot ", "Impossibile salvare lo slot "},
+	{"Could not load slot ", "Impossibile caricare lo slot "},
+	{"Could not load ", "Impossibile caricare "},
+	{"Loaded ", "Caricato "},
+	{"loading ", "scarico "},
+};
+
+std::string Tr(const std::string &text)
+{
+	if (g_language != 1 || text.empty())
+		return text;
+
+	const auto &table = ItalianTable();
+	const auto found = table.find(text);
+	if (found != table.end())
+		return found->second;
+
+	// "0  (empty)": a slot number in front.
+	if (text.find("(empty)") != std::string::npos)
+		return ReplaceAll(text, "(empty)", "(vuoto)");
+	if (text.find("(used)") != std::string::npos)
+		return ReplaceAll(text, "(used)", "(usato)");
+
+	// "Slot 3 is empty"
+	if (text.rfind("Slot ", 0) == 0 && text.size() > 9 &&
+	    text.compare(text.size() - 9, 9, " is empty") == 0)
+		return text.substr(0, text.size() - 9) + " vuoto";
+
+	if (text.rfind("Auto look: ", 0) == 0)
+	{
+		std::string summary = text.substr(11);
+		for (const auto &word : kSummaryWords)
+			summary = ReplaceAll(summary, word[0], word[1]);
+		return "Look automatico: " + summary;
+	}
+
+	for (const Prefix &prefix : kPrefixes)
+	{
+		const size_t length = strlen(prefix.english);
+		if (text.compare(0, length, prefix.english) == 0)
+			return prefix.italian + text.substr(length);
+	}
+	return text;
+}
+
+// For words whose Italian depends on what they describe ("Low" sprites but
+// "Low" resolution, and so on).
+std::string TrValue(const std::string &label, const std::string &value)
+{
+	if (g_language == 1)
+	{
+		if (label == "Sprite volume")
+		{
+			if (value == "Low") return "Basso";
+			if (value == "Medium") return "Medio";
+			if (value == "High") return "Alto";
+		}
+	}
+	return Tr(value);
+}
+
 // --- text -------------------------------------------------------------------
+
+// The font has no accented letters, so the few Italian needs are drawn as
+// the plain letter with a stroke above it (Latin-1 codes).
+struct Accented { uint8_t code; char base; bool acute; };
+constexpr Accented kAccented[] = {
+	{0xE0, 'a', false}, {0xE8, 'e', false}, {0xE9, 'e', true},
+	{0xEC, 'i', false}, {0xF2, 'o', false}, {0xF9, 'u', false},
+};
+
+const Accented *FindAccented(uint8_t c)
+{
+	for (const Accented &accented : kAccented)
+		if (accented.code == c)
+			return &accented;
+	return nullptr;
+}
 
 int GlyphWidth(uint8_t c)
 {
+	if (const Accented *accented = FindAccented(c))
+		c = static_cast<uint8_t>(accented->base);
 	if (c < 32)
 		return kFontWidth;
 	return kFontWidth - var8x10font_kern[c - 32][0] - var8x10font_kern[c - 32][1];
 }
 
-int TextWidth(const std::string &text, int scale)
+int TextWidth(const std::string &english, int scale)
 {
+	const std::string text = Tr(english);
 	int width = 0;
 	for (unsigned char c : text)
 		width += (GlyphWidth(c) - 1) * scale;
@@ -133,23 +379,40 @@ int DrawChar(uint16_t *pixels, int stride, int height, int x, int y,
 	if (c < 32)
 		return 0;
 
+	const Accented *accented = FindAccented(c);
+	if (accented)
+		c = static_cast<uint8_t>(accented->base);
+
 	const int index = c - 32;
 	const int width = GlyphWidth(c);
 	const int line = (index >> 4) * kFontHeight;
 	const int offset = (index & 15) * kFontWidth + var8x10font_kern[index][0];
 
-	for (int row = 0; row < kFontHeight; row++)
+	// An accented i loses its dot, which is where the accent goes.
+	const int first_row = accented && accented->base == 'i' ? 3 : 0;
+	for (int row = first_row; row < kFontHeight; row++)
 		for (int column = 0; column < width; column++)
 			if (var8x10font[line + row][offset + column] == '#')
 				FillRect(pixels, stride, height,
 				         x + column * scale, y + row * scale, scale, scale, colour);
 
+	if (accented)
+	{
+		// Two pixels on the slant, over the middle of the letter.
+		const int middle = (accented->base == 'i' ? 2 : 3) - var8x10font_kern[index][0];
+		const int top = accented->acute ? middle : middle - 1;
+		const int bottom = accented->acute ? middle - 1 : middle;
+		FillRect(pixels, stride, height, x + top * scale, y, scale, scale, colour);
+		FillRect(pixels, stride, height, x + bottom * scale, y + scale, scale, scale, colour);
+	}
+
 	return (width - 1) * scale;
 }
 
 void DrawText(uint16_t *pixels, int stride, int height, int x, int y,
-              const std::string &text, uint16_t colour, int scale)
+              const std::string &english, uint16_t colour, int scale)
 {
+	const std::string text = Tr(english);
 	for (unsigned char c : text)
 		x += DrawChar(pixels, stride, height, x, y, c, colour, scale);
 }
@@ -158,8 +421,9 @@ void DrawText(uint16_t *pixels, int stride, int height, int x, int y,
 // region and revision suffixes as often as in their titles, and a path's last
 // component is the part worth reading, so cutting the end off either would
 // throw away what identifies it.
-std::string Elide(const std::string &text, int available, int scale)
+std::string Elide(const std::string &english, int available, int scale)
 {
+	const std::string text = Tr(english);
 	if (TextWidth(text, scale) <= available)
 		return text;
 
@@ -208,7 +472,7 @@ void DrawRow(uint16_t *pixels, int width, int height, int y, bool selected,
 		return;
 
 	const int room = width - 2 * kMarginX - TextWidth(label, scale) - 3 * scale;
-	const std::string shown = Elide(value, room, scale);
+	const std::string shown = Elide(TrValue(label, value), room, scale);
 
 	DrawText(pixels, width, height, width - kMarginX - TextWidth(shown, scale), y,
 	         shown, selected ? kText : kDimText, scale);
@@ -395,8 +659,8 @@ const char *SettingLabel(int item)
 {
 	switch (item)
 	{
-		case kDistance:     return "Screen distance";
-		case kWidth:        return "3D comfort (size)";
+		case kDistance:     return "3D comfort (distance)";
+		case kWidth:        return "Screen size";
 		case kStereo:       return "Stereo depth";
 		case kDepthMode:    return "Depth mode";
 		case kSmoothing:    return "Smoothing";
@@ -417,6 +681,7 @@ const char *SettingLabel(int item)
 		case kStorage:      return "Storage access";
 		case kDisplayRate:   return "Display rate";
 		case kResolution:    return "Resolution";
+		case kLanguage:      return "Language";
 		case kResetDefaults: return "Reset to defaults";
 		case kSettingsBack: return "< Back";
 		default:            return "";
@@ -497,6 +762,7 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 				return std::string("not available");
 			return screen.passthrough ? std::string("on") : std::string("off");
 		case kGamma:     return Format("%.2f", screen.gamma);
+		case kLanguage:  return g_language == 1 ? "Italiano" : "English";
 		case kRomFolder: return g_rom_dir;
 		case kStorage:   return g_storage_access ? std::string("granted")
 		                                         : std::string("not granted");
@@ -577,6 +843,18 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 			case kAutoLook:
 				if (!g_mode_held)
 					screen.auto_look = horizontal > 0.0f;
+				break;
+
+			case kLanguage:
+				if (!g_mode_held)
+				{
+					const int language = horizontal > 0.0f ? 1 : 0;
+					if (language != g_language)
+					{
+						g_language = language;
+						g_dirty = true;
+					}
+				}
 				break;
 
 			case kSpriteVolume:
@@ -705,12 +983,14 @@ void DrawSettings(const vr::ScreenGeometry &screen, uint16_t *pixels,
 		        SettingValue(screen, item), kSettingScale);
 	}
 
-	if (g_setting_scroll > 0)
-		DrawText(pixels, width, height, width - kMarginX - TextWidth("more ^", 2),
-		         kOptionFirstRow - 34, "more ^", kDimText, 2);
-	if (g_setting_scroll + visible < kSettingCount)
-		DrawText(pixels, width, height, width - kMarginX - TextWidth("more v", 2),
-		         kOptionFirstRow + visible * kSettingRowHeight - 6, "more v", kDimText, 2);
+	const bool above = g_setting_scroll > 0;
+	const bool below = g_setting_scroll + visible < kSettingCount;
+	if (above || below)
+	{
+		const std::string more = above && below ? "more ^v" : (above ? "more ^" : "more v");
+		DrawText(pixels, width, height, width - kMarginX - TextWidth(more, 2),
+		         kOptionFirstRow + visible * kSettingRowHeight - 6, more, kDimText, 2);
+	}
 }
 
 // --- controls page ------------------------------------------------------------
@@ -1132,7 +1412,7 @@ void DrawBusy(uint16_t *pixels, int width, int height)
 
 	// The dots keep moving even while the percentage stands still.
 	const int dots = static_cast<int>(g_busy_time * 2.5f) % 4;
-	const std::string line = "STUDYING THE DEMO";
+	const std::string line = Tr("STUDYING THE DEMO");
 	constexpr int kLineBlock = 5;
 	const int line_x = (width - BlockTextWidth(line + "...", kLineBlock)) / 2;
 	DrawBlockText(pixels, width, height, line_x, 450, line + std::string(dots, '.'), kGrey,
@@ -1205,6 +1485,15 @@ void SetBusy(bool busy, float progress)
 
 bool Busy() { return g_busy; }
 
+void SetLanguage(int language)
+{
+	g_language = language == 1 ? 1 : 0;
+	g_dirty = true;
+	g_notice_dirty = true;
+}
+
+int Language() { return g_language; }
+
 void SetUpdateInfo(int state, int current, int latest, int progress)
 {
 	if (state != g_update_state || latest != g_update_latest ||
@@ -1236,10 +1525,31 @@ void DrawNotice(uint16_t *pixels, int width, int height)
 
 	FillRect(pixels, width, height, 0, 0, width, height, kPanel);
 
-	constexpr int kScale = 7;
-	const std::string text = Elide(g_notice_text, width - 80, kScale);
-	const int x = (width - TextWidth(text, kScale)) / 2;
-	DrawText(pixels, width, height, x, height / 2 - 5 * kScale, text, kTitle, kScale);
+	// Big when it fits; a size smaller, then split after its colon, when not.
+	const std::string text = Tr(g_notice_text);
+	const int room = width - 80;
+	int scale = 7;
+	while (scale > 5 && TextWidth(text, scale) > room)
+		scale--;
+
+	const size_t colon = text.find(": ");
+	if (TextWidth(text, scale) > room && colon != std::string::npos)
+	{
+		while (scale > 3 && TextWidth(text.substr(colon + 2), scale) > room)
+			scale--;
+		const std::string first = Elide(text.substr(0, colon + 1), room, scale);
+		const std::string second = Elide(text.substr(colon + 2), room, scale);
+		DrawText(pixels, width, height, (width - TextWidth(first, scale)) / 2,
+		         height / 2 - 12 * scale, first, kTitle, scale);
+		DrawText(pixels, width, height, (width - TextWidth(second, scale)) / 2,
+		         height / 2 + 2 * scale, second, kTitle, scale);
+	}
+	else
+	{
+		const std::string shown = Elide(text, room, scale);
+		DrawText(pixels, width, height, (width - TextWidth(shown, scale)) / 2,
+		         height / 2 - 5 * scale, shown, kTitle, scale);
+	}
 
 	g_dirty = true;
 }
