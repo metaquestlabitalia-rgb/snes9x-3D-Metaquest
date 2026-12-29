@@ -2,6 +2,8 @@
 // handing finished frames, with each layer kept apart, to the renderer.
 
 #include "emu.h"
+
+extern "C" void YM2612Config(int type);
 #include "audio.h"
 #include "log.h"
 
@@ -771,6 +773,24 @@ void RunFrame()
 		audio::Push(samples, std::min(frames, 4096) * 2);
 }
 
+std::atomic<int> g_sound_first{0};
+std::atomic<int> g_sound_second{1};
+
+// The chip model and filter, changed only between frames.
+void ApplySoundOptions()
+{
+	const int chip = std::clamp(g_sound_first.load(std::memory_order_relaxed), 0, 2);
+	const int filter = g_sound_second.load(std::memory_order_relaxed) ? 1 : 0;
+	static const int kChips[3] = {YM2612_DISCRETE, YM2612_INTEGRATED, YM2612_ENHANCED};
+	if (config.ym2612 != kChips[chip])
+	{
+		config.ym2612 = kChips[chip];
+		YM2612Config(config.ym2612);
+		LOGI("sound: chip model %d", chip);
+	}
+	config.filter = filter;
+}
+
 void EmuThread()
 {
 	while (g_running.load(std::memory_order_relaxed))
@@ -783,6 +803,7 @@ void EmuThread()
 
 		ServiceRomRequest();
 		ServiceStateRequests();
+		ApplySoundOptions();
 
 		if (!g_has_game.load(std::memory_order_relaxed))
 		{
@@ -926,6 +947,12 @@ void SetLayerSplit(bool enabled) { g_layer_split.store(enabled); }
 bool LayerSplitEnabled() { return g_layer_split.load(); }
 
 bool HasGame() { return g_has_game.load(); }
+
+void SetSoundOptions(int first, int second)
+{
+	g_sound_first.store(first, std::memory_order_relaxed);
+	g_sound_second.store(second, std::memory_order_relaxed);
+}
 
 void SetButton(Button button, bool pressed)
 {

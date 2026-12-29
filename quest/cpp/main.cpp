@@ -328,6 +328,14 @@ bool ParseScreenSetting(vr::ScreenGeometry &screen, const std::string &key,
 		screen.scan_dark = std::clamp(atoi(value.c_str()), 0, vr::kScanDarkCount - 1);
 	else if (key == "crtmask")
 		screen.crt_mask = std::clamp(atoi(value.c_str()), 0, vr::kCrtMaskCount - 1);
+	else if (key == "crossfeed")
+		screen.crossfeed = atoi(value.c_str()) != 0;
+	else if (key == "soundchip")
+		screen.sound_chip = std::clamp(atoi(value.c_str()), 0, 2);
+	else if (key == "soundfilter")
+		screen.sound_filter = atoi(value.c_str()) != 0;
+	else if (key == "interpolation")
+		screen.interpolation = std::clamp(atoi(value.c_str()), 0, 2);
 	else if (key == "autolook")
 		screen.auto_look = atoi(value.c_str()) != 0;
 	else if (key == "resolution")
@@ -417,6 +425,10 @@ void WriteScreenSettings(FILE *file, const vr::ScreenGeometry &screen)
 	fprintf(file, "displayrate=%d\n", screen.display_rate);
 	fprintf(file, "resolution=%d\n", screen.resolution);
 	fprintf(file, "autolook=%d\n", screen.auto_look ? 1 : 0);
+	fprintf(file, "crossfeed=%d\n", screen.crossfeed ? 1 : 0);
+	fprintf(file, "soundchip=%d\n", screen.sound_chip);
+	fprintf(file, "soundfilter=%d\n", screen.sound_filter ? 1 : 0);
+	fprintf(file, "interpolation=%d\n", screen.interpolation);
 	fprintf(file, "room=%d\n", screen.passthrough ? 1 : 0);
 }
 
@@ -2136,6 +2148,8 @@ void android_main(android_app *app)
 		renderer::SetGamma(g_app.screen.gamma);
 		renderer::SetEffects(g_app.screen.upscale, g_app.screen.screen_effect,
 		                     g_app.screen.depth_blur);
+		audio::SetCrossfeed(g_app.screen.crossfeed);
+		emu::SetSoundOptions(g_app.screen.interpolation, 0);
 		renderer::SetScreenGrain(g_app.screen.scan_width, g_app.screen.scan_dark,
 		                         g_app.screen.crt_mask);
 		renderer::SetSpriteVolume(g_app.screen.sprite_volume, g_app.screen.stereo);

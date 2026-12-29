@@ -23,6 +23,10 @@ void WaitForRoom();
 // Call once; the samples are kept until the app ends.
 void PlayOnce(std::vector<int16_t> samples);
 
+// Lets a little of each channel, softened and a fraction of a millisecond
+// late, into the other one.  Off unless asked for.
+void SetCrossfeed(bool on);
+
 // Releases anyone blocked in WaitForRoom, for shutdown.
 void WakeAll();
 

@@ -115,6 +115,11 @@ bool AcquireFrame(Frame &out, uint64_t since);
 
 void SetButton(Button button, bool pressed);
 
+// Sound options, applied by the emulation thread between frames.
+// Mega Drive: chip model 0..2 and the low-pass on or off.  SNES:
+// interpolation 0..2 (the second value is unused).
+void SetSoundOptions(int first, int second);
+
 // --- automatic look ----------------------------------------------------------
 //
 // When a game is loaded, its attract demo is run ahead, fast and unseen, to

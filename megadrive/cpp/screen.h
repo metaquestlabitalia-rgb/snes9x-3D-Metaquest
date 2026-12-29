@@ -78,6 +78,16 @@ struct ScreenGeometry {
 	// Let the demo a game plays by itself suggest a look for it, when it has
 	// none of its own saved.
 	bool auto_look = true;
+
+	// Sound.  Crossfeed lets a little of each side into the other ear, the
+	// way speakers in a room do, for the hard left/right mixes of the time.
+	bool crossfeed = false;
+	// Mega Drive: 0 the first model's chip, 1 the later one, 2 clean;
+	// and the console's own low-pass, on as it was.
+	int sound_chip = 0;
+	bool sound_filter = true;
+	// SNES: 0 the console's own (Gaussian), 1 sharper (cubic), 2 sharpest (sinc).
+	int interpolation = 0;
 };
 
 constexpr int kDisplayRates[] = {0, 72, 90, 120};

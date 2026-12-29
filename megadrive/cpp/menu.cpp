@@ -53,7 +53,7 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
 enum SettingItem { kSaveLook, kAutoLook, kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
                    kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kScanWidth, kScanDark, kCrtMask, kDepthBlur, kEdgeFade,
                    kPassthrough, kGamma,
-                   kDisplayRate, kResolution, kRomFolder, kStorage, kLanguage, kResetDefaults, kSettingsBack, kSettingCount };
+                   kCrossfeed, kSoundChip, kSoundFilter, kDisplayRate, kResolution, kRomFolder, kStorage, kLanguage, kResetDefaults, kSettingsBack, kSettingCount };
 
 enum class Page { Options, Settings, Controls, Roms, Folders };
 
@@ -102,7 +102,8 @@ int EffectsKey(const vr::ScreenGeometry &screen)
 	       screen.sprite_volume * 512 + (screen.line_parallax ? 2048 : 0) +
 	       screen.display_rate * 4096 + screen.resolution * 16384 +
 	       (screen.auto_look ? 65536 : 0) + screen.scan_width * 131072 +
-	       screen.scan_dark * 524288 + screen.crt_mask * 2097152;
+	       screen.scan_dark * 524288 + screen.crt_mask * 2097152 +
+	       screen.crossfeed * 8388608 + screen.sound_chip * 16777216 + (screen.sound_filter ? 67108864 : 0);
 }
 
 // --- language ------------------------------------------------------------------
@@ -203,6 +204,15 @@ const std::unordered_map<std::string, std::string> &ItalianTable()
 			{"not granted", "non concesso"},
 			{"not available", "non disponibile"},
 			{"Language", "Lingua"},
+			{"Headphone crossfeed", "Crossfeed cuffie"},
+			{"Sound chip", "Chip audio"},
+			{"Model 1", "Modello 1"},
+			{"Model 2", "Modello 2"},
+			{"Clean", "Pulito"},
+			{"Sound filter", "Filtro audio"},
+			{"Sound interpolation", "Interpolazione audio"},
+			{"Original", "Originale"},
+			{"Sharpest", "Il più nitido"},
 			{"Reset to defaults", "Ripristina predefiniti"},
 			{"< Back", "< Indietro"},
 			{"on", "sì"},
@@ -319,6 +329,8 @@ std::string TrValue(const std::string &label, const std::string &value)
 {
 	if (g_language == 1)
 	{
+		if (label == "Sound filter" && value == "Soft")
+			return "Morbido";
 		if (label == "Sprite volume")
 		{
 			if (value == "Low") return "Basso";
@@ -677,6 +689,9 @@ const char *SettingLabel(int item)
 		case kEdgeFade:     return "Edge fade";
 		case kPassthrough:  return "Room around";
 		case kGamma:        return "Gamma";
+		case kCrossfeed:    return "Headphone crossfeed";
+		case kSoundChip:    return "Sound chip";
+		case kSoundFilter:  return "Sound filter";
 		case kRomFolder:    return "ROM folder...";
 		case kStorage:      return "Storage access";
 		case kDisplayRate:   return "Display rate";
@@ -762,6 +777,13 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 				return std::string("not available");
 			return screen.passthrough ? std::string("on") : std::string("off");
 		case kGamma:     return Format("%.2f", screen.gamma);
+		case kCrossfeed: return screen.crossfeed ? "on" : "off";
+		case kSoundChip:
+		{
+			static const char *kNames[] = {"Model 1", "Model 2", "Clean"};
+			return kNames[std::clamp(screen.sound_chip, 0, 2)];
+		}
+		case kSoundFilter: return screen.sound_filter ? "Soft" : "off";
 		case kLanguage:  return g_language == 1 ? "Italiano" : "English";
 		case kRomFolder: return g_rom_dir;
 		case kStorage:   return g_storage_access ? std::string("granted")
@@ -806,6 +828,21 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 				screen.gamma =
 					std::clamp(screen.gamma + horizontal * 0.5f * delta_seconds,
 					           vr::kMinGamma, vr::kMaxGamma);
+				break;
+
+			case kCrossfeed:
+				if (!g_mode_held)
+					screen.crossfeed = horizontal > 0.0f;
+				break;
+
+			case kSoundChip:
+				if (!g_mode_held)
+					screen.sound_chip = std::clamp(screen.sound_chip + (horizontal > 0.0f ? 1 : -1), 0, 2);
+				break;
+
+			case kSoundFilter:
+				if (!g_mode_held)
+					screen.sound_filter = horizontal > 0.0f;
 				break;
 
 			case kDepthMode:

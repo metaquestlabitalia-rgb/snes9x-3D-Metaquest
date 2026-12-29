@@ -135,6 +135,24 @@ void Stop()
 	g_stream = nullptr;
 }
 
+std::atomic<bool> g_crossfeed{false};
+
+// The crossfeed's memory: a short delay line per side and its filter.
+constexpr int kCrossDelay = 14;   // about 0.3 ms at 48 kHz
+float g_cross_line[2][kCrossDelay] = {};
+int g_cross_pos = 0;
+float g_cross_low[2] = {};
+
+int16_t Crossfed(int channel, float own)
+{
+	constexpr float kAmount = 0.30f;
+	// The other ear hears it later and with the highs taken off by the head.
+	const float other = g_cross_line[1 - channel][g_cross_pos];
+	g_cross_low[channel] += 0.09f * (other - g_cross_low[channel]);   // ~700 Hz
+	const float out = (own + kAmount * g_cross_low[channel]) / (1.0f + kAmount * 0.5f);
+	return static_cast<int16_t>(std::clamp(out, -32768.0f, 32767.0f));
+}
+
 void Push(const int16_t *samples, int count)
 {
 	int room = kRingSize - Available();
@@ -142,10 +160,32 @@ void Push(const int16_t *samples, int count)
 		count = room;
 
 	uint32_t write = g_write.load(std::memory_order_relaxed);
-	for (int i = 0; i < count; i++)
-		g_ring[(write + i) & kRingMask] = samples[i];
+	if (g_crossfeed.load(std::memory_order_relaxed) && kChannels == 2)
+	{
+		for (int i = 0; i + 1 < count; i += 2)
+		{
+			const float left = samples[i], right = samples[i + 1];
+			const int16_t new_left = Crossfed(0, left);
+			const int16_t new_right = Crossfed(1, right);
+			g_cross_line[0][g_cross_pos] = left;
+			g_cross_line[1][g_cross_pos] = right;
+			g_cross_pos = (g_cross_pos + 1) % kCrossDelay;
+			g_ring[(write + i) & kRingMask] = new_left;
+			g_ring[(write + i + 1) & kRingMask] = new_right;
+		}
+	}
+	else
+	{
+		for (int i = 0; i < count; i++)
+			g_ring[(write + i) & kRingMask] = samples[i];
+	}
 
 	g_write.store(write + count, std::memory_order_release);
+}
+
+void SetCrossfeed(bool on)
+{
+	g_crossfeed.store(on, std::memory_order_relaxed);
 }
 
 void PlayOnce(std::vector<int16_t> samples)

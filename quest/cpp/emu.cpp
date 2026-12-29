@@ -665,6 +665,21 @@ void SamplesAvailable(void *)
 		audio::Push(mix, samples);
 }
 
+std::atomic<int> g_sound_first{0};
+
+// The sample interpolation, changed only between frames.
+void ApplySoundOptions()
+{
+	static const int kMethods[3] = {DSP_INTERPOLATION_GAUSSIAN, DSP_INTERPOLATION_CUBIC,
+	                                DSP_INTERPOLATION_SINC};
+	const int method = kMethods[std::clamp(g_sound_first.load(std::memory_order_relaxed), 0, 2)];
+	if (Settings.InterpolationMethod != method)
+	{
+		Settings.InterpolationMethod = method;
+		LOGI("sound: interpolation %d", method);
+	}
+}
+
 void EmuThread()
 {
 	while (g_running.load(std::memory_order_relaxed))
@@ -680,6 +695,7 @@ void EmuThread()
 
 		ServiceRomRequest();
 		ServiceStateRequests();
+		ApplySoundOptions();
 
 		if (!g_has_game.load(std::memory_order_relaxed))
 		{
@@ -849,6 +865,11 @@ void SetLayerSplit(bool enabled)
 bool LayerSplitEnabled() { return g_layer_split.load(); }
 
 bool HasGame() { return g_has_game.load(); }
+
+void SetSoundOptions(int first, int /*second*/)
+{
+	g_sound_first.store(first, std::memory_order_relaxed);
+}
 
 void SetButton(Button button, bool pressed)
 {
