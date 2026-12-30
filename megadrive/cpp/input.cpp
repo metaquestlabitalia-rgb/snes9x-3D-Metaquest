@@ -88,16 +88,42 @@ bool g_pad_menu_was_down = false;
 
 bool PadDir(int i) { return g_pad_dpad_keys[i] || g_pad_hat[i] || g_pad_stick[i]; }
 
+// The face, shoulder, Menu and View buttons as pressed, and the console
+// button each one is set to.
+bool g_pad_keys[kPadKeyCount] = {};
+int g_pad_map[kPadKeyCount] = {};
+
+void DefaultPadMap()
+{
+	g_pad_map[kPadA] = emu::BTN_B;
+	g_pad_map[kPadB] = emu::BTN_C;
+	g_pad_map[kPadX] = emu::BTN_A;
+	g_pad_map[kPadY] = emu::BTN_Y;
+	g_pad_map[kPadLB] = emu::BTN_X;
+	g_pad_map[kPadRB] = emu::BTN_Z;
+	g_pad_map[kPadMenu] = emu::BTN_START;
+	g_pad_map[kPadView] = emu::BTN_MODE;
+}
+
+// Every console button a pressed pad button is set to, from scratch, so two
+// pad buttons on one console button both work and letting go of one does
+// not release the other.
+void RefreshPadButtons()
+{
+	for (int button = emu::BTN_RIGHT + 1; button < emu::BTN_COUNT; button++)
+		g_pad_buttons[button] = false;
+	for (int key = 0; key < kPadKeyCount; key++)
+		if (g_pad_keys[key] && g_pad_map[key] > emu::BTN_RIGHT && g_pad_map[key] < emu::BTN_COUNT)
+			g_pad_buttons[g_pad_map[key]] = true;
+}
+
 void RefreshPadDirections()
 {
 	g_pad_buttons[emu::BTN_LEFT]  = PadDir(0);
 	g_pad_buttons[emu::BTN_RIGHT] = PadDir(1);
 	g_pad_buttons[emu::BTN_UP]    = PadDir(2);
 	g_pad_buttons[emu::BTN_DOWN]  = PadDir(3);
-	// The shoulders give the six-button pad's X and Z.  The triggers are
-	// kept for saving and loading.
-	g_pad_buttons[emu::BTN_X] = g_pad_l_key;
-	g_pad_buttons[emu::BTN_Z] = g_pad_r_key;
+	RefreshPadButtons();
 }
 
 XrPath ToPath(XrInstance instance, const char *text)
@@ -157,6 +183,13 @@ void SetBinding(int physical, int button)
 
 void ResetBindings()
 {
+	static bool pad_ready = false;
+	if (!pad_ready)
+	{
+		DefaultPadMap();
+		pad_ready = true;
+	}
+
 	// A, B and C sit where a three-button game wants them: left X, right A,
 	// right B, in a row under the thumbs.
 	g_binding[kLeftX] = emu::BTN_A;
@@ -168,6 +201,54 @@ void ResetBindings()
 	g_binding[kLeftGrip] = emu::BTN_MODE;
 	g_binding[kRightGrip] = emu::BTN_START;
 	g_binding[kRightStick] = -1;
+}
+
+const char *PadKeyName(int key)
+{
+	static const char *kNames[kPadKeyCount] = {
+		"A (bottom)", "B (right)", "X (left)", "Y (top)", "LB", "RB", "Menu", "View",
+	};
+	return key >= 0 && key < kPadKeyCount ? kNames[key] : "";
+}
+
+int PadBinding(int key) { return key >= 0 && key < kPadKeyCount ? g_pad_map[key] : -1; }
+
+void SetPadBinding(int key, int button)
+{
+	if (key < 0 || key >= kPadKeyCount)
+		return;
+	g_pad_map[key] = (button > emu::BTN_RIGHT && button < emu::BTN_COUNT) ? button : -1;
+	RefreshPadButtons();
+}
+
+void ResetPadBindings()
+{
+	DefaultPadMap();
+	RefreshPadButtons();
+}
+
+std::string SerialisePadBindings()
+{
+	std::string text;
+	for (int key = 0; key < kPadKeyCount; key++)
+		text += (key ? "," : "") + std::to_string(g_pad_map[key]);
+	return text;
+}
+
+void ParsePadBindings(const std::string &text)
+{
+	size_t start = 0;
+	for (int key = 0; key < kPadKeyCount && start <= text.size(); key++)
+	{
+		const size_t comma = text.find(',', start);
+		const std::string piece =
+			text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+		if (!piece.empty())
+			SetPadBinding(key, atoi(piece.c_str()));
+		if (comma == std::string::npos)
+			break;
+		start = comma + 1;
+	}
 }
 
 std::string SerialiseBindings()
@@ -362,7 +443,7 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 	}
 
 	{
-		const bool combo = g_pad_buttons[emu::BTN_MODE] && g_pad_buttons[emu::BTN_START];
+		const bool combo = g_pad_keys[kPadView] && g_pad_keys[kPadMenu];
 		const bool down = g_pad_menu_down || combo;
 		if (down && !g_pad_menu_was_down)
 		{
@@ -370,8 +451,9 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 			// Mode+Start opened it: do not also send them to the game.
 			if (combo)
 			{
-				g_pad_buttons[emu::BTN_MODE] = false;
-				g_pad_buttons[emu::BTN_START] = false;
+				for (int key : {kPadView, kPadMenu})
+					if (g_pad_map[key] > emu::BTN_RIGHT && g_pad_map[key] < emu::BTN_COUNT)
+						g_pad_buttons[g_pad_map[key]] = false;
 			}
 		}
 		g_pad_menu_was_down = down;
@@ -395,7 +477,7 @@ void Sync(XrSession session, bool menu_open, float delta_seconds, Controls &cont
 
 	// Right A always selects in the menu, whatever it is bound to, so the menu
 	// stays usable no matter how the pad has been arranged.
-	const bool activate_down = g_inputs[kRightA].down || g_pad_buttons[emu::BTN_B];
+	const bool activate_down = g_inputs[kRightA].down || g_pad_keys[kPadA];
 
 	if (!menu_open)
 	{
@@ -508,8 +590,8 @@ bool HandleAndroidKey(int32_t keycode, bool pressed)
 		case AKEYCODE_DPAD_RIGHT:  g_pad_dpad_keys[1] = pressed; RefreshPadDirections(); return true;
 		case AKEYCODE_DPAD_UP:     g_pad_dpad_keys[2] = pressed; RefreshPadDirections(); return true;
 		case AKEYCODE_DPAD_DOWN:   g_pad_dpad_keys[3] = pressed; RefreshPadDirections(); return true;
-		case AKEYCODE_BUTTON_L1:   g_pad_l_key = pressed; RefreshPadDirections(); return true;
-		case AKEYCODE_BUTTON_R1:   g_pad_r_key = pressed; RefreshPadDirections(); return true;
+		case AKEYCODE_BUTTON_L1:   g_pad_l_key = pressed; g_pad_keys[kPadLB] = pressed; RefreshPadButtons(); return true;
+		case AKEYCODE_BUTTON_R1:   g_pad_r_key = pressed; g_pad_keys[kPadRB] = pressed; RefreshPadButtons(); return true;
 		case AKEYCODE_BUTTON_L2:   g_pad_trigger_key_l = pressed; return true;
 		case AKEYCODE_BUTTON_R2:   g_pad_trigger_key_r = pressed; return true;
 		case AKEYCODE_BUTTON_MODE:
@@ -518,22 +600,18 @@ bool HandleAndroidKey(int32_t keycode, bool pressed)
 		default: break;
 	}
 
-	emu::Button button;
 	switch (keycode)
 	{
-		// The usual layout for a Mega Drive pad on an Xbox controller: the
-		// bottom face button is B, right is C, left is A, top is Y, and the
-		// shoulders (above) are X and Z.
-		case AKEYCODE_BUTTON_A:      button = emu::BTN_B; break;
-		case AKEYCODE_BUTTON_B:      button = emu::BTN_C; break;
-		case AKEYCODE_BUTTON_X:      button = emu::BTN_A; break;
-		case AKEYCODE_BUTTON_Y:      button = emu::BTN_Y; break;
-		case AKEYCODE_BUTTON_START:  button = emu::BTN_START; break;
-		case AKEYCODE_BUTTON_SELECT: button = emu::BTN_MODE; break;
+		case AKEYCODE_BUTTON_A:      g_pad_keys[kPadA] = pressed; break;
+		case AKEYCODE_BUTTON_B:      g_pad_keys[kPadB] = pressed; break;
+		case AKEYCODE_BUTTON_X:      g_pad_keys[kPadX] = pressed; break;
+		case AKEYCODE_BUTTON_Y:      g_pad_keys[kPadY] = pressed; break;
+		case AKEYCODE_BUTTON_START:  g_pad_keys[kPadMenu] = pressed; break;
+		case AKEYCODE_BUTTON_SELECT: g_pad_keys[kPadView] = pressed; break;
 		default: return false;
 	}
 
-	g_pad_buttons[button] = pressed;
+	RefreshPadButtons();
 	return true;
 }
 

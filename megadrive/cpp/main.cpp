@@ -236,6 +236,10 @@ struct App {
 	std::string base_dir;
 	std::string rom_dir;
 	std::string bindings;
+	std::string pad_bindings;
+
+	// The game's own look as saved, to tell when it has been changed since.
+	std::string game_look_text;
 
 	// Per-game look.  The common settings are kept apart while a game's own
 	// are on screen, and come back when a game without its own is loaded.
@@ -401,6 +405,8 @@ void LoadScreenConfig()
 			g_app.rom_dir = value;
 		else if (key == "bindings")
 			g_app.bindings = value;   // applied after input::Init sets defaults
+		else if (key == "padbindings")
+			g_app.pad_bindings = value;
 	}
 
 	fclose(file);
@@ -437,6 +443,21 @@ void WriteScreenSettings(FILE *file, const vr::ScreenGeometry &screen)
 void SaveScreenConfig();
 
 // Where a game's own look is kept: one small file per ROM, by its name.
+// A look as the text it is saved as, to compare two of them.
+std::string ScreenText(const vr::ScreenGeometry &screen)
+{
+	char *buffer = nullptr;
+	size_t size = 0;
+	FILE *file = open_memstream(&buffer, &size);
+	if (!file)
+		return std::string();
+	WriteScreenSettings(file, screen);
+	fclose(file);
+	std::string text(buffer, size);
+	free(buffer);
+	return text;
+}
+
 std::string GameLookPath(const std::string &rom)
 {
 	const size_t slash = rom.rfind('/');
@@ -466,6 +487,7 @@ bool LoadGameLook(const std::string &rom, vr::ScreenGeometry &screen)
 		ParseScreenSetting(screen, line, value);
 	}
 	fclose(file);
+	g_app.game_look_text = ScreenText(screen);
 	return true;
 }
 
@@ -480,6 +502,8 @@ void SaveGameLook()
 		return;
 	WriteScreenSettings(file, g_app.screen);
 	fclose(file);
+	g_app.game_look_text = ScreenText(g_app.screen);
+	menu::ShowNotice("Look saved for this game");
 
 	// The changes made for this game belong to it now, not to every game.
 	if (!g_app.game_look_active)
@@ -506,8 +530,32 @@ void ForgetGameLook()
 // from the demo changes, the rest stays as the player set it.
 void ApplyAutoLook(const emu::AutoLook &look)
 {
-	if (look.rom != g_app.current_rom || g_app.game_look_active ||
-	    !g_app.common_at_load.auto_look)
+	if (look.rom != g_app.current_rom)
+		return;
+
+	// Asked for by the player: laid over whatever is on screen now, the
+	// game's own look included, to keep or to save.
+	if (look.forced)
+	{
+		if (!look.found)
+		{
+			menu::ShowNotice("Auto look: the demo showed too little");
+			return;
+		}
+		vr::ScreenGeometry screen = g_app.screen;
+		if (look.few_layers)
+			screen.stereo = std::min(screen.stereo * 1.5f, vr::kMaxStereo);
+		screen.line_parallax = look.line_scroll;
+		screen.sprite_volume = std::clamp(look.sprite_volume, 0, vr::kSpriteVolumeCount - 1);
+		g_app.screen = screen;
+		if (!g_app.game_look_active)
+			g_app.auto_active = true;
+		menu::ShowNotice("Auto look: " + look.summary);
+		LOGI("auto look redone: %s", look.summary.c_str());
+		return;
+	}
+
+	if (g_app.game_look_active || !g_app.common_at_load.auto_look)
 		return;
 
 	vr::ScreenGeometry screen = g_app.common_at_load;
@@ -565,6 +613,7 @@ void SaveScreenConfig()
 	fprintf(file, "roms=%s\n", g_app.rom_dir.c_str());
 	fprintf(file, "language=%d\n", menu::Language());
 	fprintf(file, "bindings=%s\n", input::SerialiseBindings().c_str());
+	fprintf(file, "padbindings=%s\n", input::SerialisePadBindings().c_str());
 	fclose(file);
 }
 
@@ -1995,6 +2044,8 @@ void android_main(android_app *app)
 	// Init lays down the defaults, so a saved mapping goes on after it.
 	if (!g_app.bindings.empty())
 		input::ParseBindings(g_app.bindings);
+	if (!g_app.pad_bindings.empty())
+		input::ParsePadBindings(g_app.pad_bindings);
 
 	const std::vector<std::string> roms = ListRoms(g_app.rom_dir);
 	menu::SetRomList(roms);
@@ -2100,7 +2151,15 @@ void android_main(android_app *app)
 			g_app.auto_serial = emu::AutoLookSerial();
 			ApplyAutoLook(emu::LastAutoLook());
 		}
-		menu::SetGameLook(g_app.current_rom.empty() ? 0 : (g_app.game_look_active ? 2 : 1));
+		// 0 no game, 1 the common look, 2 its own look as saved, 3 its own
+		// look changed since (only worked out while the menu shows it).
+		{
+			int look_state = g_app.current_rom.empty() ? 0 : (g_app.game_look_active ? 2 : 1);
+			if (look_state == 2 && menu::IsOpen() &&
+			    ScreenText(g_app.screen) != g_app.game_look_text)
+				look_state = 3;
+			menu::SetGameLook(look_state);
+		}
 
 		// While the title is on, a press skips it and does nothing else.
 		if (!g_app.splash_done)
@@ -2201,6 +2260,10 @@ void android_main(android_app *app)
 					updater::Install(g_app.android);
 				break;
 			}
+
+			case menu::Action::RedoAutoLook:
+				emu::RequestAutoLook();
+				break;
 
 			case menu::Action::OpenDownloadPage:
 				updater::OpenDownloadPage(g_app.android);

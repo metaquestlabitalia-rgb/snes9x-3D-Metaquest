@@ -102,6 +102,8 @@ void SetStateMessage(const std::string &message)
 }
 
 void AnalyzeDemo(const std::string &rom);
+// The ROM in play, for studying its demo again on request.
+std::string g_current_rom;
 
 // Runs on the emulation thread, between frames.
 void ServiceRomRequest()
@@ -131,6 +133,7 @@ void ServiceRomRequest()
 	g_has_game.store(true);
 
 	SetStateMessage(std::string("Loaded ") + Memory.ROMName);
+	g_current_rom = path;
 	AnalyzeDemo(path);
 }
 
@@ -179,6 +182,8 @@ std::mutex g_auto_mutex;
 AutoLook g_auto_look;
 std::atomic<uint64_t> g_auto_serial{0};
 std::atomic<bool> g_analyzing{false};
+std::atomic<bool> g_redo_auto{false};
+bool g_forced_auto = false;
 std::atomic<float> g_analyze_progress{0.0f};
 
 // Gathered by PublishFrame while the demo runs.
@@ -352,7 +357,15 @@ void AnalyzeDemo(const std::string &rom)
 		     "sprites %.2f -> %s", rom.c_str(), frames, seconds, g_demo.share[0],
 		     g_demo.share[1], g_demo.share[2], g_demo.share[3], sprites,
 		     look.summary.c_str());
+		look.forced = g_forced_auto;
 		SaveCachedAutoLook(look);
+		PublishAutoLook(look);
+	}
+	else if (g_forced_auto)
+	{
+		// Asked for, so say it found nothing rather than stay silent.
+		look.forced = true;
+		look.found = false;
 		PublishAutoLook(look);
 	}
 	else
@@ -697,6 +710,16 @@ void EmuThread()
 		ServiceStateRequests();
 		ApplySoundOptions();
 
+		// The player asked to study the demo again.
+		if (g_redo_auto.exchange(false) && !g_current_rom.empty() &&
+		    g_has_game.load(std::memory_order_relaxed))
+		{
+			remove(AutoLookPath(g_current_rom).c_str());
+			g_forced_auto = true;
+			AnalyzeDemo(g_current_rom);
+			g_forced_auto = false;
+		}
+
 		if (!g_has_game.load(std::memory_order_relaxed))
 		{
 			// Nothing to run yet, but a ROM may still be chosen from the menu.
@@ -983,6 +1006,8 @@ AutoLook LastAutoLook()
 }
 
 bool Analyzing() { return g_analyzing.load(); }
+
+void RequestAutoLook() { g_redo_auto.store(true); }
 float AnalyzeProgress() { return g_analyze_progress.load(); }
 
 } // namespace emu

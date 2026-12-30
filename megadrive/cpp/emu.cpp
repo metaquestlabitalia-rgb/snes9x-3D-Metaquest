@@ -174,6 +174,8 @@ void LoadSram()
 
 void ResetParallax();
 void AnalyzeDemo(const std::string &rom);
+// The ROM in play, for studying its demo again on request.
+std::string g_current_rom;
 
 // Mega Drive games often add up their own ROM at boot and compare the total
 // with the checksum in the header, showing a solid red screen if it does not
@@ -302,7 +304,10 @@ void ServiceRomRequest()
 	const bool loaded = LoadGame(path);
 	SetStateMessage(loaded ? "Loaded " + name : "Could not load " + name);
 	if (loaded)
+	{
+		g_current_rom = path;
 		AnalyzeDemo(path);
+	}
 }
 
 void ServiceStateRequests()
@@ -439,6 +444,8 @@ std::mutex g_auto_mutex;
 AutoLook g_auto_look;
 std::atomic<uint64_t> g_auto_serial{0};
 std::atomic<bool> g_analyzing{false};
+std::atomic<bool> g_redo_auto{false};
+bool g_forced_auto = false;
 std::atomic<float> g_analyze_progress{0.0f};
 
 std::string AutoLookPath(const std::string &rom)
@@ -608,7 +615,15 @@ void AnalyzeDemo(const std::string &rom)
 		LOGI("auto look for %s after %d frames in %.1f s: B %.2f A %.2f S %.2f, "
 		     "bands %d/%d -> %s", rom.c_str(), frames, seconds, b, a, sprites, banded,
 		     counted, look.summary.c_str());
+		look.forced = g_forced_auto;
 		SaveCachedAutoLook(look);
+		PublishAutoLook(look);
+	}
+	else if (g_forced_auto)
+	{
+		// Asked for, so say it found nothing rather than stay silent.
+		look.forced = true;
+		look.found = false;
 		PublishAutoLook(look);
 	}
 	else
@@ -805,6 +820,16 @@ void EmuThread()
 		ServiceStateRequests();
 		ApplySoundOptions();
 
+		// The player asked to study the demo again.
+		if (g_redo_auto.exchange(false) && !g_current_rom.empty() &&
+		    g_has_game.load(std::memory_order_relaxed))
+		{
+			remove(AutoLookPath(g_current_rom).c_str());
+			g_forced_auto = true;
+			AnalyzeDemo(g_current_rom);
+			g_forced_auto = false;
+		}
+
 		if (!g_has_game.load(std::memory_order_relaxed))
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -928,6 +953,8 @@ AutoLook LastAutoLook()
 }
 
 bool Analyzing() { return g_analyzing.load(); }
+
+void RequestAutoLook() { g_redo_auto.store(true); }
 float AnalyzeProgress() { return g_analyze_progress.load(); }
 
 bool StateExists(int slot)

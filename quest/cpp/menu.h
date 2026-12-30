@@ -12,7 +12,7 @@ namespace menu {
 enum class Action { None, Recenter, SaveState, LoadState, LoadRom,
                     OpenFolder, UseFolder, GrantStorage, BindingsChanged,
                     SettingsReset, SaveGameLook, ForgetGameLook,
-                    UpdateNow, OpenDownloadPage };
+                    UpdateNow, OpenDownloadPage, RedoAutoLook };
 
 void Toggle();
 

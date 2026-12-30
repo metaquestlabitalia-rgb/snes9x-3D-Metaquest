@@ -31,6 +31,17 @@ void ResetBindings();
 std::string SerialiseBindings();
 void ParseBindings(const std::string &text);
 
+// The buttons of an Xbox-style gamepad that can be given a console button.
+// The d-pad and left stick always steer, LT and RT always save and load.
+enum PadKey { kPadA, kPadB, kPadX, kPadY, kPadLB, kPadRB, kPadMenu, kPadView, kPadKeyCount };
+
+const char *PadKeyName(int key);
+int PadBinding(int key);            // the console button, or -1 for none
+void SetPadBinding(int key, int button);
+void ResetPadBindings();
+std::string SerialisePadBindings();
+void ParsePadBindings(const std::string &text);
+
 // What the player asked for this frame, beyond the Mega Drive pad itself.
 struct Controls {
 	bool menu_toggle = false;     // edge-triggered

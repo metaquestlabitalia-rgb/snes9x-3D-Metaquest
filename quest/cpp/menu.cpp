@@ -50,12 +50,12 @@ enum Item { kLoadRom, kSlot, kSaveState, kLoadState, kControls, kSettings,
             kGameLook, kCommonLook, kRecenter, kUpdate, kDownloadPage, kCloseItem,
             kItemCount };
 
-enum SettingItem { kSaveLook, kAutoLook, kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
+enum SettingItem { kSaveLook, kAutoLook, kRedoAutoLook, kDistance, kWidth, kStereo, kDepthMode, kSmoothing,
                    kLineParallax, kSpriteVolume, kUpscale, kScreenEffect, kScanWidth, kScanDark, kCrtMask, kDepthBlur, kEdgeFade,
                    kPassthrough, kGamma,
                    kCrossfeed, kInterpolation, kDisplayRate, kResolution, kRomFolder, kStorage, kLanguage, kResetDefaults, kSettingsBack, kSettingCount };
 
-enum class Page { Options, Settings, Controls, Roms, Folders };
+enum class Page { Options, Settings, Controls, Pad, Roms, Folders };
 
 bool g_open = false;
 bool g_dirty = true;
@@ -65,6 +65,7 @@ int g_selected = 0;
 int g_setting_selected = 0;
 int g_setting_scroll = 0;
 int g_control_selected = 0;
+int g_pad_selected = 0;
 int g_slot = 0;
 float g_message_timer = 0.0f;
 
@@ -204,6 +205,18 @@ const std::unordered_map<std::string, std::string> &ItalianTable()
 			{"not granted", "non concesso"},
 			{"not available", "non disponibile"},
 			{"Language", "Lingua"},
+			{"save changes", "salva modifiche"},
+			{"Redo auto look now", "Rifai look automatico ora"},
+			{"Look saved for this game", "Look salvato per questo gioco"},
+			{"Auto look: the demo showed too little", "Look automatico: la demo mostra troppo poco"},
+			{"Xbox pad...", "Pad Xbox..."},
+			{"XBOX PAD", "PAD XBOX"},
+			{"D-pad and left stick steer; LT/RT save and load.",
+			 "Croce e stick sinistro muovono; LT/RT salvano e caricano."},
+			{"A (bottom)", "A (in basso)"},
+			{"B (right)", "B (a destra)"},
+			{"X (left)", "X (a sinistra)"},
+			{"Y (top)", "Y (in alto)"},
 			{"Headphone crossfeed", "Crossfeed cuffie"},
 			{"Sound chip", "Chip audio"},
 			{"Model 1", "Modello 1"},
@@ -306,7 +319,7 @@ std::string Tr(const std::string &text)
 	    text.compare(text.size() - 9, 9, " is empty") == 0)
 		return text.substr(0, text.size() - 9) + " vuoto";
 
-	if (text.rfind("Auto look: ", 0) == 0)
+	if (text.rfind("Auto look: ", 0) == 0 && text != "Auto look: the demo showed too little")
 	{
 		std::string summary = text.substr(11);
 		for (const auto &word : kSummaryWords)
@@ -572,7 +585,8 @@ std::string ValueText(int item)
 		return std::to_string(g_slot) +
 		       (emu::StateExists(g_slot) ? "  (used)" : "  (empty)");
 	if (item == kGameLook)
-		return g_game_look == 2 ? "saved" : (g_game_look == 0 ? "no game" : "");
+		return g_game_look == 2 ? "saved" : g_game_look == 3 ? "save changes"
+		     : (g_game_look == 0 ? "no game" : "");
 	if (item == kCommonLook)
 		return g_game_look == 1 ? "in use" : "";
 	if (item == kUpdate)
@@ -621,7 +635,7 @@ Action UpdateOptions(int vertical, float horizontal, bool activate)
 			break;
 
 		case kCommonLook:
-			if (g_game_look == 2)
+			if (g_game_look >= 2)
 				return Action::ForgetGameLook;
 			break;
 		case kCloseItem: Close(); break;
@@ -678,6 +692,7 @@ const char *SettingLabel(int item)
 		case kSmoothing:    return "Smoothing";
 		case kSaveLook:     return "Save look for this game";
 		case kAutoLook:     return "Auto look (from demo)";
+		case kRedoAutoLook: return "Redo auto look now";
 		case kLineParallax: return "Line parallax";
 		case kSpriteVolume: return "Sprite volume";
 		case kUpscale:      return "Pixel art filter";
@@ -732,7 +747,10 @@ std::string SettingValue(const vr::ScreenGeometry &screen, int item)
 		}
 		case kSaveLook:
 			return g_game_look == 2 ? std::string("saved")
+			     : g_game_look == 3 ? std::string("save changes")
 			     : (g_game_look == 0 ? std::string("no game") : std::string());
+		case kRedoAutoLook:
+			return g_game_look == 0 ? std::string("no game") : std::string();
 		case kAutoLook: return screen.auto_look ? std::string("on") : std::string("off");
 		case kLineParallax: return screen.line_parallax ? std::string("on") : std::string("off");
 		case kSpriteVolume:
@@ -971,6 +989,14 @@ Action UpdateSettings(vr::ScreenGeometry &screen, int vertical, float horizontal
 				return Action::SaveGameLook;
 			break;
 
+		case kRedoAutoLook:
+			if (g_game_look != 0)
+			{
+				Close();
+				return Action::RedoAutoLook;
+			}
+			break;
+
 		case kResetDefaults:
 			// Every picture setting back to how it ships.  The ROM folder and
 			// the controls are left alone: they are not about the picture.
@@ -1038,7 +1064,7 @@ const char *ButtonName(int button)
 	return kNames[button];
 }
 
-int ControlEntryCount() { return input::kPhysicalCount + 2; }
+int ControlEntryCount() { return input::kPhysicalCount + 3; }
 
 Action UpdateControls(int vertical, float horizontal, bool activate)
 {
@@ -1070,11 +1096,18 @@ Action UpdateControls(int vertical, float horizontal, bool activate)
 
 	if (g_control_selected == input::kPhysicalCount)
 	{
+		g_page = Page::Pad;
+		g_pad_selected = 0;
+		return Action::None;
+	}
+
+	if (g_control_selected == input::kPhysicalCount + 1)
+	{
 		input::ResetBindings();
 		return Action::BindingsChanged;
 	}
 
-	if (g_control_selected == input::kPhysicalCount + 1)
+	if (g_control_selected == input::kPhysicalCount + 2)
 		g_page = Page::Options;
 
 	return Action::None;
@@ -1101,11 +1134,87 @@ void DrawControls(uint16_t *pixels, int width, int height)
 			value = ButtonName(input::Binding(index));
 		}
 		else if (index == input::kPhysicalCount)
+			label = "Xbox pad...";
+		else if (index == input::kPhysicalCount + 1)
 			label = "Reset to defaults";
 		else
 			label = "< Back";
 
 		DrawRow(pixels, width, height, y, selected, label, value, kControlScale);
+	}
+}
+
+// --- the Xbox pad ----------------------------------------------------------------
+
+
+int PadEntryCount() { return input::kPadKeyCount + 2; }
+
+// The console buttons a pad button can take, "none" first.
+int NextPadButton(int current, int step)
+{
+	std::vector<int> choices = {-1};
+	for (int button = emu::BTN_RIGHT + 1; button < emu::BTN_COUNT; button++)
+		choices.push_back(button);
+	int at = 0;
+	for (int i = 0; i < static_cast<int>(choices.size()); i++)
+		if (choices[i] == current)
+			at = i;
+	const int count = static_cast<int>(choices.size());
+	return choices[((at + step) % count + count) % count];
+}
+
+Action UpdatePad(int vertical, float horizontal, bool activate)
+{
+	const int count = PadEntryCount();
+	if (vertical != 0)
+	{
+		g_pad_selected = (g_pad_selected + vertical + count) % count;
+		g_dirty = true;
+	}
+
+	if (horizontal != 0.0f && !g_mode_held && g_pad_selected < input::kPadKeyCount)
+	{
+		input::SetPadBinding(g_pad_selected,
+		                     NextPadButton(input::PadBinding(g_pad_selected), horizontal > 0.0f ? 1 : -1));
+		g_dirty = true;
+		return Action::BindingsChanged;
+	}
+
+	if (!activate)
+		return Action::None;
+	g_dirty = true;
+
+	if (g_pad_selected == input::kPadKeyCount)
+	{
+		input::ResetPadBindings();
+		return Action::BindingsChanged;
+	}
+	if (g_pad_selected == input::kPadKeyCount + 1)
+		g_page = Page::Controls;
+	return Action::None;
+}
+
+void DrawPad(uint16_t *pixels, int width, int height)
+{
+	DrawHeader(pixels, width, height, "XBOX PAD");
+
+	DrawText(pixels, width, height, kMarginX, kDividerY + 14,
+	         "D-pad and left stick steer; LT/RT save and load.", kDimText, kRomScale);
+
+	for (int index = 0; index < PadEntryCount(); index++)
+	{
+		const int y = kRomFirstRow + 34 + index * kControlRowHeight;
+		std::string label, value;
+		if (index < input::kPadKeyCount)
+		{
+			label = input::PadKeyName(index);
+			value = ButtonName(input::PadBinding(index));
+		}
+		else if (index == input::kPadKeyCount)
+			label = "Reset to defaults";
+		else
+			label = "< Back";
+		DrawRow(pixels, width, height, y, index == g_pad_selected, label, value, kControlScale);
 	}
 }
 
@@ -1645,6 +1754,8 @@ Action Update(vr::ScreenGeometry &screen, int vertical, float horizontal,
 			return UpdateSettings(screen, vertical, horizontal, activate, delta_seconds);
 		case Page::Controls:
 			return UpdateControls(vertical, horizontal, activate);
+		case Page::Pad:
+			return UpdatePad(vertical, horizontal, activate);
 		case Page::Roms:
 			return UpdateRoms(vertical, activate, 992);
 		case Page::Folders:
@@ -1673,6 +1784,7 @@ void Draw(const vr::ScreenGeometry &screen, uint16_t *pixels, int width, int hei
 	{
 		case Page::Settings: DrawSettings(screen, pixels, width, height); break;
 		case Page::Controls: DrawControls(pixels, width, height); break;
+		case Page::Pad:      DrawPad(pixels, width, height); break;
 		case Page::Roms:     DrawRoms(pixels, width, height); break;
 		case Page::Folders:  DrawFolders(pixels, width, height); break;
 		default:             DrawOptions(pixels, width, height); break;

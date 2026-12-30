@@ -131,6 +131,8 @@ struct AutoLook {
 	bool line_scroll = false; // bands of lines scrolling at their own speeds
 	int sprite_volume = 0;    // 0 small sprites ... 2 big ones
 	std::string summary;      // a few words for the notice
+	bool forced = false;      // asked for by the player: applies over a saved look
+	bool found = true;        // false when the demo showed too little
 };
 
 // Goes up by one whenever a new result is ready.
@@ -139,6 +141,9 @@ AutoLook LastAutoLook();
 
 // True while a demo is being run ahead.
 bool Analyzing();
+
+// Studies the demo of the game in play again, now, even if it was done before.
+void RequestAutoLook();
 
 // How far it has got, 0..1.
 float AnalyzeProgress();
